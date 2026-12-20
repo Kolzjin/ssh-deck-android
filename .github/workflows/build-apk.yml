@@ -24,7 +24,7 @@ jobs:
           gradle-version: "8.7"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace --no-daemon
