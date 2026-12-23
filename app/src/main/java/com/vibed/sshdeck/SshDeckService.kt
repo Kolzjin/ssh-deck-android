@@ -26,7 +26,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
-import net.schmizz.sshj.common.KeyType
 import net.schmizz.sshj.connection.channel.direct.Session
 import net.schmizz.sshj.transport.verification.HostKeyVerifier
 import net.schmizz.sshj.userauth.keyprovider.KeyProvider
@@ -141,7 +140,7 @@ class SshDeckService : Service() {
                     }
                 }
 
-                override fun findExistingAlgorithms(hostname: String, p: Int): MutableList<KeyType> =
+                override fun findExistingAlgorithms(hostname: String, p: Int): MutableList<String> =
                     mutableListOf()
             })
 
@@ -247,7 +246,9 @@ class SshDeckService : Service() {
                     break
                 }
                 try {
-                    client.connection.keepAlive.sendKeepAlive()
+                    if (!client.isConnected || !client.transport.isRunning) {
+                        throw IllegalStateException("SSH transport not running")
+                    }
                 } catch (_: Exception) {
                     LogBus.system("Keep-alive failed; reconnecting…")
                     cleanupClient()

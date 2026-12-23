@@ -22,12 +22,12 @@ data class AgentStep(val thought: String, val command: String, val done: Boolean
 /** Removes accidental markdown fences from a model answer. A fenced block wins over surrounding chatter. */
 internal fun stripFences(text: String): String {
     var t = text.replace("\r\n", "\n").trim()
-    val block = Regex("```[A-Za-z0-9_+.-]*[ \t]*\n([\s\S]*?)\n?```").find(t)
+    val block = Regex("```[A-Za-z0-9_+.-]*[ \t]*\n([\\s\\S]*?)\n?```").find(t)
     if (block != null) {
         t = block.groupValues[1]
     } else {
         t = t.replace(Regex("^```[A-Za-z0-9_+.-]*[ \t]*\n?"), "")
-        t = t.replace(Regex("\n?```\s*\$"), "")
+        t = t.replace(Regex("\n?```\\s*\$"), "")
     }
     return t.trim()
 }
