@@ -34,7 +34,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import net.schmizz.sshj.SSHClient
-import net.schmizz.sshj.transport.verification.PromiscuousVerifier
+import net.schmizz.sshj.transport.verification.HostKeyVerifier
 import net.schmizz.sshj.userauth.password.PasswordFinder
 import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.BufferedReader
@@ -47,6 +47,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 enum class ConnState { DISCONNECTED, CONNECTING, CONNECTED, RECONNECTING }
 
+typealias ConnectionState = ConnState
+
 /** Outcome of a remote command. stderr is merged into [output]. [exitCode] is null when it timed out. */
 data class ExecResult(val exitCode: Int?, val output: String, val timedOut: Boolean = false)
 
@@ -57,7 +59,7 @@ data class DirListing(val path: String, val entries: List<RemoteEntry>)
 internal fun shellQuote(text: String): String = "'" + text.replace("'", "'\"'\"'") + "'"
 
 /** Trust-on-first-use host key check: the first key seen is pinned, a different key later is refused. */
-private class TofuVerifier(private val vault: CredentialVault) : PromiscuousVerifier() {
+private class TofuVerifier(private val vault: CredentialVault) : HostKeyVerifier {
     override fun verify(hostname: String, port: Int, key: PublicKey): Boolean {
         val digest = MessageDigest.getInstance("SHA-256").digest(key.encoded)
         val fingerprint = "SHA256:" + Base64.encodeToString(digest, Base64.NO_WRAP)
@@ -72,6 +74,9 @@ private class TofuVerifier(private val vault: CredentialVault) : PromiscuousVeri
         LogBus.error("HOST KEY CHANGED for $id (pinned $known, now $fingerprint). Refusing to connect. If the host was reinstalled, use Settings > Forget host key.")
         return false
     }
+
+    override fun findExistingAlgorithms(hostname: String, port: Int): MutableList<String> =
+        mutableListOf()
 }
 
 /**
@@ -82,6 +87,7 @@ class SshDeckService : Service() {
 
     inner class LocalBinder : Binder() {
         fun getService(): SshDeckService = this@SshDeckService
+        fun service(): SshDeckService = this@SshDeckService
     }
 
     private val binder = LocalBinder()
@@ -555,6 +561,12 @@ class SshDeckService : Service() {
 
     suspend fun tmuxCapture(lines: Int = 80): ExecResult =
         exec("tmux capture-pane -p -J -t " + tmuxName() + " -S -" + lines, 20)
+
+    suspend fun captureTmux(sessionName: String = vault.tmuxSession): String {
+        val safe = shellQuote(sessionName.ifBlank { "deck" })
+        val res = exec("tmux capture-pane -p -J -t $safe -S -80 2>&1 || tmux ls 2>&1 || echo 'tmux unavailable'", 20)
+        return res.output
+    }
 
     // ---------- files (plain shell commands over the same SSH link) ----------
 
