@@ -1,447 +1,173 @@
 package com.vibed.sshdeck
 
-import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
-import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.text.InputType
-import android.view.Gravity
-import android.view.ViewGroup
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var vault: CredentialVault
-    private lateinit var gemini: GeminiClient
-    private lateinit var skillSync: GitHubSkillSync
-
-    private var service: SshDeckService? = null
+    private lateinit var console: TextView
+    private lateinit var scrollView: ScrollView
+    private lateinit var promptInput: EditText
+    private var sshService: SshDeckService? = null
     private var bound = false
-    private var agentJob: Job? = null
-    private var agentHandle: AgentHandle? = null
 
-    private lateinit var statusView: TextView
-    private lateinit var consoleView: TextView
-    private lateinit var consoleScroll: ScrollView
-    private lateinit var inputBox: EditText
-    private lateinit var modeLabel: TextView
-
-    private var mode = Mode.RAW
-
-    private enum class Mode(val label: String) {
-        RAW("SSH Raw"),
-        TMUX("tmux Log"),
-        AI_CMD("AI Cmd"),
-        AGENT("Agent")
+    private val logListener: (LogBus.Entry) -> Unit = { entry ->
+        runOnUiThread { appendColored(entry) }
     }
 
-    private val notifPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ -> }
-
-    private val serviceConn = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            val local = (binder as? SshDeckService.LocalBinder)?.service() ?: return
-            service = local
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            val binder = service as? SshDeckService.LocalBinder
+            sshService = binder?.getService()
             bound = true
-            lifecycleScope.launch {
-                local.state.collect { st ->
-                    renderConnectionState(st)
-                }
-            }
+            LogBus.emit("SYS", "Service bound")
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            service = null
+            sshService = null
             bound = false
-            renderConnectionState(ConnectionState.DISCONNECTED)
+            LogBus.emit("SYS", "Service unbound")
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        vault = CredentialVault(applicationContext)
-        gemini = GeminiClient(vault)
-        skillSync = GitHubSkillSync(vault)
-
-        requestPostNotificationsIfNeeded()
-        buildUi()
-        replayLogs()
-
-        lifecycleScope.launch {
-            LogBus.lines.collect { line ->
-                appendLogLine(line)
-            }
-        }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        val intent = Intent(this, SshDeckService::class.java)
-        bindService(intent, serviceConn, Context.BIND_AUTO_CREATE)
-    }
-
-    override fun onStop() {
-        if (bound) {
-            unbindService(serviceConn)
-            bound = false
-        }
-        super.onStop()
-    }
-
-    private fun requestPostNotificationsIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
-    }
-
-    private fun buildUi() {
-        val bg = 0xFF090C0F.toInt()
-        val surface = 0xFF11161C.toInt()
-        val fg = 0xFFE2E8F0.toInt()
-        val muted = 0xFF94A3B8.toInt()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bg)
-            setPadding(20, 20, 20, 20)
+            setBackgroundColor(Color.parseColor("#090C0F"))
+            setPadding(24, 36, 24, 24)
         }
 
-        // Top bar
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        statusView = TextView(this).apply {
-            text = "DISCONNECTED"
-            setTextColor(muted)
-            textSize = 13f
+        console = TextView(this).apply {
             typeface = Typeface.MONOSPACE
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val connectBtn = Button(this).apply {
-            text = "Connect"
-            setOnClickListener { toggleConnect() }
-        }
-        val settingsBtn = Button(this).apply {
-            text = "Settings"
-            setOnClickListener { showSettingsDialog() }
-        }
-        topBar.addView(statusView)
-        topBar.addView(connectBtn)
-        topBar.addView(settingsBtn)
-        root.addView(topBar)
-
-        // Mode bar
-        val modeScroll = HorizontalScrollView(this).apply {
-            setPadding(0, 12, 0, 12)
-        }
-        val modeBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        Mode.entries.forEach { m ->
-            val b = Button(this).apply {
-                text = m.label
-                setOnClickListener {
-                    mode = m
-                    modeLabel.text = "Mode: ${m.label}"
-                    if (m == Mode.TMUX) {
-                        lifecycleScope.launch {
-                            val snap = service?.captureTmux() ?: "Service not bound."
-                            LogBus.system("tmux (${vault.tmuxSession}):\n$snap")
-                        }
-                    }
-                }
-            }
-            modeBar.addView(b)
-        }
-        val stopBtn = Button(this).apply {
-            text = "Stop"
-            setOnClickListener {
-                agentHandle?.stop()
-                agentJob?.cancel()
-            }
-        }
-        modeBar.addView(stopBtn)
-        modeScroll.addView(modeBar)
-        root.addView(modeScroll)
-
-        modeLabel = TextView(this).apply {
-            text = "Mode: ${mode.label}"
-            setTextColor(muted)
             textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setPadding(0, 0, 0, 8)
-        }
-        root.addView(modeLabel)
-
-        // Console output
-        consoleView = TextView(this).apply {
-            setBackgroundColor(surface)
-            setTextColor(fg)
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setPadding(14, 14, 14, 14)
             setTextIsSelectable(true)
         }
-        consoleScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-            addView(consoleView)
-        }
-        root.addView(consoleScroll)
+        scrollView = ScrollView(this).apply { addView(console) }
 
-        // Input row
-        val inputRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 12, 0, 0)
+        promptInput = EditText(this).apply {
+            hint = "Command or vibed goal..."
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
         }
-        inputBox = EditText(this).apply {
-            hint = "Command or goal…"
-            setHintTextColor(muted)
-            setTextColor(fg)
-            setBackgroundColor(surface)
-            setPadding(14, 12, 14, 12)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            maxLines = 3
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val sendBtn = Button(this).apply {
-            text = "Run"
-            setOnClickListener { submitInput() }
-        }
-        inputRow.addView(inputBox)
-        inputRow.addView(sendBtn)
-        root.addView(inputRow)
 
-        setContentView(root)
-    }
+        val btnRaw = Button(this).apply { text = "SSH Raw" }
+        val btnTmuxSnap = Button(this).apply { text = "tmux Log" }
+        val btnLoop = Button(this).apply { text = "Agent Stub" }
 
-    private fun toggleConnect() {
-        val current = service?.state?.value ?: ConnectionState.DISCONNECTED
-        if (current == ConnectionState.CONNECTED || current == ConnectionState.CONNECTING) {
-            val intent = Intent(this, SshDeckService::class.java).apply {
-                action = SshDeckService.ACTION_DISCONNECT
-            }
-            startService(intent)
-        } else {
-            val intent = Intent(this, SshDeckService::class.java).apply {
-                action = SshDeckService.ACTION_CONNECT
-            }
-            ContextCompat.startForegroundService(this, intent)
-        }
-    }
-
-    private fun renderConnectionState(st: ConnectionState) {
-        statusView.text = "${st.name} · ${vault.sshUser}@${vault.sshHost}:${vault.sshPort}"
-        statusView.setTextColor(
-            when (st) {
-                ConnectionState.CONNECTED -> 0xFF34D399.toInt()
-                ConnectionState.CONNECTING -> 0xFFFBBF24.toInt()
-                ConnectionState.DISCONNECTED -> 0xFF94A3B8.toInt()
+        root.addView(scrollView, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(promptInput, LinearLayout.LayoutParams(-1, -2))
+        root.addView(
+            LinearLayout(this).apply {
+                addView(btnRaw, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(btnTmuxSnap, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(btnLoop, LinearLayout.LayoutParams(0, -2, 1f))
             }
         )
-    }
+        setContentView(root)
 
-    private fun replayLogs() {
-        val snap = LogBus.snapshot()
-        if (snap.isEmpty()) return
-        val sb = StringBuilder()
-        for (line in snap) {
-            sb.append(LogBus.format(line)).append('\n')
+        LogBus.subscribe(replayHistory = true, cb = logListener)
+
+        val svcIntent = Intent(this, SshDeckService::class.java).apply {
+            putExtra("host", "10.0.0.124")
+            putExtra("port", 22)
+            putExtra("user", "pi")
         }
-        consoleView.text = sb.toString()
-        scrollConsoleToBottom()
-    }
+        ContextCompat.startForegroundService(this, svcIntent)
+        bindService(svcIntent, conn, Context.BIND_AUTO_CREATE)
 
-    private fun appendLogLine(line: LogLine) {
-        val existing = consoleView.text?.toString().orEmpty()
-        val formatted = LogBus.format(line)
-        consoleView.text = if (existing.isEmpty()) formatted else "$existing\n$formatted"
-        scrollConsoleToBottom()
-    }
-
-    private fun scrollConsoleToBottom() {
-        consoleScroll.post {
-            consoleScroll.fullScroll(ScrollView.FOCUS_DOWN)
-        }
-    }
-
-    private fun submitInput() {
-        val text = inputBox.text?.toString()?.trim().orEmpty()
-        if (text.isEmpty()) return
-        inputBox.text?.clear()
-        LogBus.user(text)
-
-        val svc = service
-        if (svc == null || svc.state.value != ConnectionState.CONNECTED) {
-            LogBus.error("Not connected to SSH host.")
-            return
-        }
-
-        when (mode) {
-            Mode.RAW -> {
-                lifecycleScope.launch {
-                    val res = svc.exec(text)
-                    if (res.output.isNotBlank()) LogBus.ok(res.output)
-                    LogBus.system("exit=${res.exitCode ?: "unknown"}")
+        btnRaw.setOnClickListener {
+            val cmd = promptInput.text.toString().trim()
+            if (cmd.isEmpty()) return@setOnClickListener
+            LogBus.emit("YOU", cmd)
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    runInTmux(cmd)
                 }
+                LogBus.emit(if (res.exitCode == 0) "SYS" else "ERR", "exit=${res.exitCode}\n${res.output}")
             }
-            Mode.TMUX -> {
-                lifecycleScope.launch {
-                    val safe = vault.tmuxSession.replace("'", "")
-                    val escaped = text.replace("'", "'\\''")
-                    svc.exec("tmux send-keys -t '$safe' '$escaped' Enter")
-                    val snap = svc.captureTmux()
-                    if (snap.isNotBlank()) LogBus.system(snap)
+        }
+
+        btnTmuxSnap.setOnClickListener {
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    sshService?.exec("tmux capture-pane -t deck -p -S -80 2>/dev/null || echo 'no tmux session'")
+                        ?: ExecResult(-1, "Service not bound")
                 }
+                LogBus.emit(if (res.exitCode == 0) "SYS" else "ERR", res.output)
             }
-            Mode.AI_CMD -> {
-                lifecycleScope.launch {
-                    try {
-                        val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
-                        val cmd = gemini.commandFromText(text, skillCtx)
-                        LogBus.agent("Command: $cmd")
-                        if (vault.confirmSteps) {
-                            if (!confirmCommand(cmd)) {
-                                LogBus.system("Cancelled.")
-                                return@launch
-                            }
-                        }
-                        val res = svc.exec(cmd)
-                        if (res.output.isNotBlank()) LogBus.ok(res.output)
-                        LogBus.system("exit=${res.exitCode ?: "unknown"}")
-                    } catch (e: Exception) {
-                        LogBus.error("AI Cmd failed: ${e.message}")
-                    }
-                }
-            }
-            Mode.AGENT -> {
-                agentJob?.cancel()
-                val handle = AgentHandle()
-                agentHandle = handle
-                agentJob = lifecycleScope.launch {
-                    try {
-                        val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
-                        val summary = gemini.runAgent(
-                            goal = text,
-                            maxSteps = vault.maxSteps,
-                            skillContext = skillCtx,
-                            handle = handle,
-                            approve = { cmd ->
-                                if (vault.confirmSteps) confirmCommand(cmd) else true
-                            },
-                            execute = { cmd ->
-                                svc.exec(cmd)
-                            }
-                        )
-                        LogBus.ok("Summary: $summary")
-                    } catch (e: Exception) {
-                        LogBus.error("Agent failed: ${e.message}")
-                    }
-                }
+        }
+
+        btnLoop.setOnClickListener {
+            val goal = promptInput.text.toString().trim().ifEmpty { "check host health" }
+            lifecycleScope.launch {
+                runAgentStub(goal, steps = 3)
             }
         }
     }
 
-    private suspend fun confirmCommand(command: String): Boolean = suspendCancellableCoroutine { cont ->
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Approve SSH command")
-            .setMessage(command)
-            .setPositiveButton("Run") { _, _ ->
-                if (cont.isActive) cont.resume(true)
-            }
-            .setNegativeButton("Skip") { _, _ ->
-                if (cont.isActive) cont.resume(false)
-            }
-            .setOnCancelListener {
-                if (cont.isActive) cont.resume(false)
-            }
-            .create()
-        cont.invokeOnCancellation { dialog.dismiss() }
-        dialog.show()
+    private suspend fun runInTmux(cmd: String): ExecResult {
+        val svc = sshService ?: return ExecResult(-1, "Service not bound")
+        val escaped = cmd.replace("'", "'\\''")
+        val wrapped = "tmux new-session -d -s deck 2>/dev/null; tmux send-keys -t deck '$escaped' Enter; sleep 0.4; tmux capture-pane -t deck -p -S -40"
+        return svc.exec(wrapped)
     }
 
-    private fun showSettingsDialog() {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 24, 32, 12)
-        }
-        val hostEt = EditText(this).apply { hint = "SSH Host"; setText(vault.sshHost) }
-        val userEt = EditText(this).apply { hint = "SSH User"; setText(vault.sshUser) }
-        val passEt = EditText(this).apply {
-            hint = "SSH Password"
-            setText(vault.sshPassword)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val geminiEt = EditText(this).apply {
-            hint = "Gemini API Key"
-            setText(vault.geminiKey)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val repoEt = EditText(this).apply { hint = "Skill Repo (owner/repo)"; setText(vault.skillRepo) }
-        val patEt = EditText(this).apply {
-            hint = "GitHub PAT"
-            setText(vault.githubPat)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val confirmCb = CheckBox(this).apply {
-            text = "Confirm agent steps"
-            isChecked = vault.confirmSteps
-        }
-        val keepAliveCb = CheckBox(this).apply {
-            text = "Keep-Alive wake lock"
-            isChecked = vault.keepAlive
-        }
-        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, confirmCb, keepAliveCb).forEach { box.addView(it) }
-
-        val scroll = ScrollView(this).apply { addView(box) }
-        AlertDialog.Builder(this)
-            .setTitle("Settings")
-            .setView(scroll)
-            .setPositiveButton("Save") { _, _ ->
-                vault.sshHost = hostEt.text.toString()
-                vault.sshUser = userEt.text.toString()
-                vault.sshPassword = passEt.text.toString()
-                vault.geminiKey = geminiEt.text.toString()
-                vault.skillRepo = repoEt.text.toString()
-                vault.githubPat = patEt.text.toString()
-                vault.confirmSteps = confirmCb.isChecked
-                vault.keepAlive = keepAliveCb.isChecked
-                renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
-                LogBus.system("Settings saved.")
+    private suspend fun runAgentStub(goal: String, steps: Int) {
+        val probes = listOf("uname -a", "uptime", "df -h /")
+        for (i in 1..steps) {
+            val cmd = probes[(i - 1) % probes.size]
+            LogBus.emit("AI", "[step $i/$steps] goal=\"$goal\" -> $cmd")
+            LogBus.emit("YOU", cmd)
+            val res = withContext(Dispatchers.IO) {
+                sshService?.exec(cmd) ?: ExecResult(-1, "Service not bound")
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            LogBus.emit(if (res.exitCode == 0) "SYS" else "ERR", "exit=${res.exitCode}\n${res.output}")
+        }
+    }
+
+    private fun appendColored(entry: LogBus.Entry) {
+        val color = when (entry.role) {
+            "YOU" -> Color.parseColor("#38BDF8")
+            "AI" -> Color.parseColor("#C084FC")
+            "ERR" -> Color.parseColor("#F87171")
+            else -> Color.parseColor("#94A3B8")
+        }
+        val text = "[${entry.role}] ${entry.text}\n"
+        val span = SpannableString(text).apply {
+            setSpan(ForegroundColorSpan(color), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        console.append(span)
+        scrollView.post { scrollView.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    override fun onDestroy() {
+        LogBus.unsubscribe(logListener)
+        if (bound) {
+            unbindService(conn)
+            bound = false
+        }
+        super.onDestroy()
     }
 }
