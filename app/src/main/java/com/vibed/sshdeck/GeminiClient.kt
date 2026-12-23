@@ -22,12 +22,12 @@ data class AgentStep(val thought: String, val command: String, val done: Boolean
 /** Removes accidental markdown fences from a model answer. A fenced block wins over surrounding chatter. */
 internal fun stripFences(text: String): String {
     var t = text.replace("\r\n", "\n").trim()
-    val block = Regex("""```[A-Za-z0-9_+.-]*[ \t]*\n([\s\S]*?)\n?```""").find(t)
+    val block = Regex("```[A-Za-z0-9_+.-]*[ \t]*\n([\s\S]*?)\n?```").find(t)
     if (block != null) {
         t = block.groupValues[1]
     } else {
-        t = t.replace(Regex("""^```[A-Za-z0-9_+.-]*[ \t]*\n?"""), "")
-        t = t.replace(Regex("""\n?```\s*$"""), "")
+        t = t.replace(Regex("^```[A-Za-z0-9_+.-]*[ \t]*\n?"), "")
+        t = t.replace(Regex("\n?```\s*\$"), "")
     }
     return t.trim()
 }
@@ -241,7 +241,7 @@ class GeminiClient(private val vault: CredentialVault) {
             400 -> if (detail.contains("API key", ignoreCase = true)) "Gemini rejected the API key." else "Gemini rejected the request: $detail"
             401, 403 -> "Gemini refused access (HTTP $code). Check the API key and that the API is enabled."
             404 -> "Model \"${currentModel()}\" was not found for this key. Refresh the model list in Settings."
-            429 -> "Gemini rate limit reached (HTTP $code). Wait a moment and try again."
+            429 -> "Gemini rate limit reached (HTTP 429). Wait a moment and try again."
             in 500..599 -> "Gemini is having trouble (HTTP $code). Try again shortly."
             else -> "Gemini error HTTP $code: $detail"
         }
