@@ -26,8 +26,8 @@ internal fun stripFences(text: String): String {
     if (block != null) {
         t = block.groupValues[1]
     } else {
-        t = t.replace(Regex("^```[A-Za-z0-9_+.-]*[ \t]*\n?"), "")
-        t = t.replace(Regex("\n?```\s*\$"), "")
+        t = t.replace(Regex("""^```[A-Za-z0-9_+.-]*[ \t]*\n?"""), "")
+        t = t.replace(Regex("""\n?```\s*$"""), "")
     }
     return t.trim()
 }
