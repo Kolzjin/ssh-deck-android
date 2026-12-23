@@ -1,0 +1,17 @@
+--- a/app/src/main/java/com/vibed/sshdeck/MainActivity.kt
++++ b/app/src/main/java/com/vibed/sshdeck/MainActivity.kt
+@@ -265,9 +265,10 @@
+     when (state) {
+         ConnectionState.DISCONNECTED -> {
+             // existing disconnected branch
+         }
+         ConnectionState.CONNECTING -> {
+             // existing connecting branch
+         }
++        ConnectionState.RECONNECTING -> {
++            // existing connecting branch (or "Reconnecting…")
++        }
+         ConnectionState.CONNECTED -> {
+             // existing connected branch
+         }
+     }
