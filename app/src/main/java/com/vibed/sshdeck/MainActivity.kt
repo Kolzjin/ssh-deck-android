@@ -22,8 +22,11 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.CopyOnWriteArrayList
 
 class MainActivity : AppCompatActivity() {
+
+    private data class UiLogEntry(val role: String, val text: String)
 
     private lateinit var console: TextView
     private lateinit var scrollView: ScrollView
@@ -31,7 +34,7 @@ class MainActivity : AppCompatActivity() {
     private var sshService: SshDeckService? = null
     private var bound = false
 
-    private val logListener: (LogBus.Entry) -> Unit = { entry ->
+    private val logListener: (UiLogEntry) -> Unit = { entry ->
         runOnUiThread { appendColored(entry) }
     }
 
@@ -40,13 +43,13 @@ class MainActivity : AppCompatActivity() {
             val binder = service as? SshDeckService.LocalBinder
             sshService = binder?.getService()
             bound = true
-            LogBus.emit("SYS", "Service bound")
+            emitUi("SYS", "Service bound")
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             sshService = null
             bound = false
-            LogBus.emit("SYS", "Service unbound")
+            emitUi("SYS", "Service unbound")
         }
     }
 
@@ -87,7 +90,7 @@ class MainActivity : AppCompatActivity() {
         )
         setContentView(root)
 
-        LogBus.subscribe(replayHistory = true, cb = logListener)
+        subscribeUiLogs(replayHistory = true, cb = logListener)
 
         val svcIntent = Intent(this, SshDeckService::class.java).apply {
             putExtra("host", "10.0.0.124")
@@ -100,12 +103,12 @@ class MainActivity : AppCompatActivity() {
         btnRaw.setOnClickListener {
             val cmd = promptInput.text.toString().trim()
             if (cmd.isEmpty()) return@setOnClickListener
-            LogBus.emit("YOU", cmd)
+            emitUi("YOU", cmd)
             lifecycleScope.launch {
                 val res = withContext(Dispatchers.IO) {
                     runInTmux(cmd)
                 }
-                LogBus.emit(if (res.exitCode == 0) "SYS" else "ERR", "exit=${res.exitCode}\n${res.output}")
+                emitUi(if (res.exitCode == 0) "SYS" else "ERR", "exit=${res.exitCode}\n${res.output}")
             }
         }
 
@@ -115,7 +118,7 @@ class MainActivity : AppCompatActivity() {
                     sshService?.exec("tmux capture-pane -t deck -p -S -80 2>/dev/null || echo 'no tmux session'")
                         ?: ExecResult(-1, "Service not bound")
                 }
-                LogBus.emit(if (res.exitCode == 0) "SYS" else "ERR", res.output)
+                emitUi(if (res.exitCode == 0) "SYS" else "ERR", res.output)
             }
         }
 
@@ -138,16 +141,16 @@ class MainActivity : AppCompatActivity() {
         val probes = listOf("uname -a", "uptime", "df -h /")
         for (i in 1..steps) {
             val cmd = probes[(i - 1) % probes.size]
-            LogBus.emit("AI", "[step $i/$steps] goal=\"$goal\" -> $cmd")
-            LogBus.emit("YOU", cmd)
+            emitUi("AI", "[step $i/$steps] goal=\"$goal\" -> $cmd")
+            emitUi("YOU", cmd)
             val res = withContext(Dispatchers.IO) {
                 sshService?.exec(cmd) ?: ExecResult(-1, "Service not bound")
             }
-            LogBus.emit(if (res.exitCode == 0) "SYS" else "ERR", "exit=${res.exitCode}\n${res.output}")
+            emitUi(if (res.exitCode == 0) "SYS" else "ERR", "exit=${res.exitCode}\n${res.output}")
         }
     }
 
-    private fun appendColored(entry: LogBus.Entry) {
+    private fun appendColored(entry: UiLogEntry) {
         val color = when (entry.role) {
             "YOU" -> Color.parseColor("#38BDF8")
             "AI" -> Color.parseColor("#C084FC")
@@ -163,11 +166,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        LogBus.unsubscribe(logListener)
+        unsubscribeUiLogs(logListener)
         if (bound) {
             unbindService(conn)
             bound = false
         }
         super.onDestroy()
+    }
+
+    companion object {
+        private val history = CopyOnWriteArrayList<UiLogEntry>()
+        private val listeners = CopyOnWriteArrayList<(UiLogEntry) -> Unit>()
+
+        private fun emitUi(role: String, text: String) {
+            val entry = UiLogEntry(role, text)
+            history.add(entry)
+            if (role == "ERR") {
+                LogBus.error(text)
+            } else {
+                LogBus.system("[$role] $text")
+            }
+            for (cb in listeners) cb(entry)
+        }
+
+        private fun subscribeUiLogs(replayHistory: Boolean, cb: (UiLogEntry) -> Unit) {
+            listeners.add(cb)
+            if (replayHistory) {
+                for (entry in history) cb(entry)
+            }
+        }
+
+        private fun unsubscribeUiLogs(cb: (UiLogEntry) -> Unit) {
+            listeners.remove(cb)
+        }
     }
 }
