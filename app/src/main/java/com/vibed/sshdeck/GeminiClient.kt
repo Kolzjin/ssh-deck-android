@@ -1,6 +1,9 @@
 package com.vibed.sshdeck
 
 import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -22,12 +25,12 @@ data class AgentStep(val thought: String, val command: String, val done: Boolean
 /** Removes accidental markdown fences from a model answer. A fenced block wins over surrounding chatter. */
 internal fun stripFences(text: String): String {
     var t = text.replace("\r\n", "\n").trim()
-    val block = Regex("```[A-Za-z0-9_+.-]*[ \t]*\n([\\s\\S]*?)\n?```").find(t)
+    val block = Regex("```[A-Za-z0-9_+.-]*[ \t]*\n([\s\S]*?)\n?```").find(t)
     if (block != null) {
         t = block.groupValues[1]
     } else {
         t = t.replace(Regex("^```[A-Za-z0-9_+.-]*[ \t]*\n?"), "")
-        t = t.replace(Regex("\n?```\\s*\$"), "")
+        t = t.replace(Regex("\n?```\s*\$"), "")
     }
     return t.trim()
 }
@@ -53,9 +56,10 @@ private val AGENT_SYSTEM = """
 class GeminiClient(private val vault: CredentialVault) {
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.8-flash"
-        val FALLBACK_MODELS: List<String> = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
+        const val DEFAULT_MODEL = "gemini-2.5-flash"
+        val FALLBACK_MODELS: List<String> = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro")
         private const val MAX_OBSERVATION_CHARS = 4000
+        private const val MAX_RETRIES_PER_MODEL = 3
     }
 
     fun currentModel(): String {
@@ -88,10 +92,6 @@ class GeminiClient(private val vault: CredentialVault) {
 
     // ---------- bounded agent loop: plan -> exec -> observe -> next ----------
 
-    /**
-     * Runs at most [maxSteps] steps. [approve] is asked before every command (return false to skip it) and
-     * [execute] runs an approved command on the host. Returns the final summary.
-     */
     suspend fun runAgent(
         goal: String,
         maxSteps: Int,
@@ -183,7 +183,6 @@ class GeminiClient(private val vault: CredentialVault) {
             }
         }
         if (obj == null) {
-            // Not JSON: treat the text as the final answer instead of looping forever.
             return AgentStep(cleaned.take(300), "", true, cleaned.take(300))
         }
         val rawCommand = obj.opt("command")
@@ -196,26 +195,70 @@ class GeminiClient(private val vault: CredentialVault) {
         )
     }
 
-    private suspend fun generate(system: String?, contents: JSONArray, json: Boolean): String {
-        val key = vault.geminiKey.trim()
-        if (key.isEmpty()) throw GeminiException("No Gemini API key. Add one in Settings.")
-        val body = JSONObject()
-        if (system != null) {
-            body.put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+    private suspend fun generate(system: String?, contents: JSONArray, json: Boolean): String =
+        withContext(Dispatchers.IO) {
+            val key = vault.geminiKey.trim()
+            if (key.isEmpty()) throw GeminiException("No Gemini API key. Add one in Settings.")
+
+            val body = JSONObject()
+            if (system != null) {
+                body.put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+            }
+            body.put("contents", contents)
+            if (json) {
+                body.put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+            }
+            val payload = body.toString()
+
+            val primary = currentModel()
+            val candidates = buildList {
+                add(primary)
+                for (fb in FALLBACK_MODELS) {
+                    if (fb != primary && !contains(fb)) add(fb)
+                }
+            }
+
+            var lastError: GeminiException? = null
+            for ((modelIdx, model) in candidates.withIndex()) {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/" + Uri.encode(model) + ":generateContent"
+                for (attempt in 1..MAX_RETRIES_PER_MODEL) {
+                    val res = try {
+                        Http.call("POST", url, mapOf("x-goog-api-key" to key), payload)
+                    } catch (e: IOException) {
+                        lastError = GeminiException("Network error talking to Gemini ($model): ${e.message}")
+                        if (attempt < MAX_RETRIES_PER_MODEL) {
+                            val backoffMs = 800L * (1L shl (attempt - 1))
+                            LogBus.system("Gemini network error on $model (attempt $attempt/$MAX_RETRIES_PER_MODEL), retrying in ${backoffMs}ms…")
+                            delay(backoffMs)
+                            continue
+                        }
+                        break
+                    }
+
+                    if (res.ok) {
+                        if (modelIdx > 0) {
+                            LogBus.system("Gemini recovered using fallback model $model.")
+                        }
+                        return@withContext extractText(res.body)
+                    }
+
+                    val retryable = res.code == 429 || res.code in 500..599
+                    lastError = GeminiException(describeHttp(res.code, res.body, model))
+                    if (retryable && attempt < MAX_RETRIES_PER_MODEL) {
+                        val backoffMs = 1200L * (1L shl (attempt - 1))
+                        LogBus.system("Gemini HTTP ${res.code} on $model (attempt $attempt/$MAX_RETRIES_PER_MODEL), retrying in ${backoffMs}ms…")
+                        delay(backoffMs)
+                        continue
+                    }
+                    break
+                }
+                if (modelIdx < candidates.lastIndex) {
+                    LogBus.system("Switching Gemini model from $model to ${candidates[modelIdx + 1]}…")
+                }
+            }
+
+            throw lastError ?: GeminiException("Gemini request failed.")
         }
-        body.put("contents", contents)
-        if (json) {
-            body.put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
-        }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/" + Uri.encode(currentModel()) + ":generateContent"
-        val res = try {
-            Http.call("POST", url, mapOf("x-goog-api-key" to key), body.toString())
-        } catch (e: IOException) {
-            throw GeminiException("Network error talking to Gemini: ${e.message}")
-        }
-        if (!res.ok) throw GeminiException(describeHttp(res.code, res.body))
-        return extractText(res.body)
-    }
 
     private fun extractText(body: String): String {
         val root = JSONObject(body)
@@ -235,14 +278,15 @@ class GeminiClient(private val vault: CredentialVault) {
         return text.toString()
     }
 
-    private fun describeHttp(code: Int, body: String): String {
+    private fun describeHttp(code: Int, body: String, model: String = currentModel()): String {
         val detail = Http.errorText(body)
         return when (code) {
             400 -> if (detail.contains("API key", ignoreCase = true)) "Gemini rejected the API key." else "Gemini rejected the request: $detail"
             401, 403 -> "Gemini refused access (HTTP $code). Check the API key and that the API is enabled."
-            404 -> "Model \"${currentModel()}\" was not found for this key. Refresh the model list in Settings."
-            429 -> "Gemini rate limit reached (HTTP 429). Wait a moment and try again."
-            in 500..599 -> "Gemini is having trouble (HTTP $code). Try again shortly."
+            404 -> "Model \"$model\" was not found for this key. Refresh the model list in Settings."
+            429 -> "Gemini rate limit reached (HTTP 429) on $model."
+            503 -> "Gemini overloaded/unavailable (HTTP 503) on $model."
+            in 500..599 -> "Gemini temporary error (HTTP $code) on $model."
             else -> "Gemini error HTTP $code: $detail"
         }
     }

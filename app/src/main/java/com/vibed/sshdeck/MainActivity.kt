@@ -25,7 +25,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -273,21 +275,34 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun appendColoredLine(builder: android.text.SpannableStringBuilder, line: LogLine) {
+        if (builder.isNotEmpty()) builder.append('\n')
+        val formatted = LogBus.format(line)
+        val start = builder.length
+        builder.append(formatted)
+        builder.setSpan(
+            android.text.style.ForegroundColorSpan(line.role.argb),
+            start,
+            builder.length,
+            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+    }
+
     private fun replayLogs() {
         val snap = LogBus.snapshot()
         if (snap.isEmpty()) return
-        val sb = StringBuilder()
+        val sb = android.text.SpannableStringBuilder()
         for (line in snap) {
-            sb.append(LogBus.format(line)).append('\n')
+            appendColoredLine(sb, line)
         }
-        consoleView.text = sb.toString()
+        consoleView.text = sb
         scrollConsoleToBottom()
     }
 
     private fun appendLogLine(line: LogLine) {
-        val existing = consoleView.text?.toString().orEmpty()
-        val formatted = LogBus.format(line)
-        consoleView.text = if (existing.isEmpty()) formatted else "$existing\n$formatted"
+        val sb = android.text.SpannableStringBuilder(consoleView.text ?: "")
+        appendColoredLine(sb, line)
+        consoleView.text = sb
         scrollConsoleToBottom()
     }
 
@@ -329,8 +344,10 @@ class MainActivity : AppCompatActivity() {
             Mode.AI_CMD -> {
                 lifecycleScope.launch {
                     try {
-                        val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
-                        val cmd = gemini.commandFromText(text, skillCtx)
+                        val cmd = withContext(Dispatchers.IO) {
+                            val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
+                            gemini.commandFromText(text, skillCtx)
+                        }
                         LogBus.agent("Command: $cmd")
                         if (vault.confirmSteps) {
                             if (!confirmCommand(cmd)) {
