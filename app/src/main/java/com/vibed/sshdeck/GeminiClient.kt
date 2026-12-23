@@ -241,7 +241,7 @@ class GeminiClient(private val vault: CredentialVault) {
             400 -> if (detail.contains("API key", ignoreCase = true)) "Gemini rejected the API key." else "Gemini rejected the request: $detail"
             401, 403 -> "Gemini refused access (HTTP $code). Check the API key and that the API is enabled."
             404 -> "Model \"${currentModel()}\" was not found for this key. Refresh the model list in Settings."
-            429 -> "Gemini rate limit reached (HTTP 429). Wait a moment and try again."
+            429 -> "Gemini rate limit reached (HTTP $code). Wait a moment and try again."
             in 500..599 -> "Gemini is having trouble (HTTP $code). Try again shortly."
             else -> "Gemini error HTTP $code: $detail"
         }
