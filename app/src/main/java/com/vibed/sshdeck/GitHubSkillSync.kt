@@ -1,91 +1,165 @@
 package com.vibed.sshdeck
 
+import android.net.Uri
 import android.util.Base64
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
+import java.io.IOException
 
-data class SkillFile(val name: String, val path: String, val content: String = "")
+data class Skill(val name: String, val path: String, val sha: String)
 
+/**
+ * Skills are small markdown / text files in a GitHub folder. They can be listed, read and created (GitHub Contents API),
+ * and the ones that match a prompt are handed to the AI Command / Agent Loop as extra context.
+ */
 class GitHubSkillSync(private val vault: CredentialVault) {
-    private val http = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
-    private val jsonType = "application/json; charset=utf-8".toMediaType()
 
-    private fun base(): String {
-        require(vault.githubOwner.isNotBlank() && vault.githubRepo.isNotBlank()) { "Configure GitHub owner and repository." }
-        return "https://api.github.com/repos/${vault.githubOwner}/${vault.githubRepo}/contents"
+    private val contentCache = HashMap<String, String>() // blob sha -> text
+    private var listCache: List<Skill> = emptyList()
+    private var listFetchedAt: Long = 0L
+
+    private val repoPattern = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\$")
+    private val wordPattern = Regex("[a-z0-9]{3,}")
+
+    private fun repo(): String = vault.skillRepo.trim().trim('/')
+
+    private fun folder(): String {
+        val f = vault.skillFolder.trim().trim('/')
+        return if (f.isEmpty()) "skills" else f
     }
 
-    private fun request(url: String): Request.Builder = Request.Builder().url(url)
-        .header("Authorization", "Bearer ${vault.githubPat}")
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
+    fun isConfigured(): Boolean = repoPattern.matches(repo())
 
-    suspend fun listSkills(): List<SkillFile> = withContext(Dispatchers.IO) {
-        val path = vault.githubPath.trim('/')
-        val url = base() + if (path.isBlank()) "" else "/$path"
-        http.newCall(request(url).build()).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            check(response.isSuccessful) { "GitHub list HTTP ${response.code}: $body" }
-            val arr = JSONArray(body)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    if (item.optString("type") == "file" && item.optString("name").endsWith(".md", true)) {
-                        add(SkillFile(item.optString("name"), item.optString("path")))
-                    }
-                }
+    private fun headers(raw: Boolean): Map<String, String> {
+        val h = HashMap<String, String>()
+        h["Accept"] = if (raw) "application/vnd.github.raw+json" else "application/vnd.github+json"
+        h["X-GitHub-Api-Version"] = "2022-11-28"
+        val pat = vault.githubPat
+        if (pat.isNotBlank()) h["Authorization"] = "Bearer $pat"
+        return h
+    }
+
+    private fun contentsUrl(path: String): String {
+        val encoded = path.split("/").filter { it.isNotEmpty() }.joinToString("/") { Uri.encode(it) }
+        return "https://api.github.com/repos/" + repo() + "/contents/" + encoded
+    }
+
+    suspend fun list(force: Boolean = false): List<Skill> {
+        if (!isConfigured()) throw IOException("Set the skill repo as owner/repo in Settings.")
+        val now = System.currentTimeMillis()
+        if (!force && listCache.isNotEmpty() && now - listFetchedAt < 60_000L) return listCache
+        val res = Http.call("GET", contentsUrl(folder()), headers(false))
+        if (res.code == 404) throw IOException("Folder \"${folder()}\" not found in ${repo()} (or the token cannot see that repo).")
+        if (res.code == 401) throw IOException("GitHub rejected the token.")
+        if (!res.ok) throw IOException("GitHub HTTP ${res.code}: ${Http.errorText(res.body)}")
+        val arr = try {
+            JSONArray(res.body)
+        } catch (e: Exception) {
+            throw IOException("\"${folder()}\" is a file, not a folder.")
+        }
+        val out = ArrayList<Skill>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val name = o.optString("name")
+            if (o.optString("type") == "file" && (name.endsWith(".md") || name.endsWith(".txt"))) {
+                out.add(Skill(name, o.optString("path"), o.optString("sha")))
             }
         }
+        out.sortBy { it.name.lowercase() }
+        listCache = out
+        listFetchedAt = now
+        return out
     }
 
-    suspend fun readSkill(path: String): SkillFile = withContext(Dispatchers.IO) {
-        http.newCall(request(base() + "/" + path.trimStart('/')).build()).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            check(response.isSuccessful) { "GitHub read HTTP ${response.code}: $body" }
-            val obj = JSONObject(body)
-            val content = String(Base64.decode(obj.optString("content").replace("\n", ""), Base64.DEFAULT), Charsets.UTF_8)
-            SkillFile(obj.optString("name"), obj.optString("path"), content)
-        }
+    suspend fun read(skill: Skill): String {
+        val cached = contentCache[skill.sha]
+        if (cached != null) return cached
+        val res = Http.call("GET", contentsUrl(skill.path), headers(true))
+        if (!res.ok) throw IOException("Could not read ${skill.name}: HTTP ${res.code}")
+        contentCache[skill.sha] = res.body
+        return res.body
     }
 
-    suspend fun saveSkill(path: String, content: String, message: String): Unit = withContext(Dispatchers.IO) {
-        val fullPath = if (path.startsWith(vault.githubPath.trim('/'))) path else vault.githubPath.trim('/') + "/" + path.trimStart('/')
-        val url = base() + "/" + fullPath
-        var sha: String? = null
-        http.newCall(request(url).build()).execute().use { response ->
-            if (response.isSuccessful) sha = JSONObject(response.body?.string().orEmpty()).optString("sha").takeIf { it.isNotBlank() }
-        }
-        val payload = JSONObject()
-            .put("message", message)
-            .put("content", Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
-        if (sha != null) payload.put("sha", sha)
-        val req = request(url).put(payload.toString().toRequestBody(jsonType)).build()
-        http.newCall(req).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            check(response.isSuccessful) { "GitHub save HTTP ${response.code}: $body" }
-        }
-    }
+    /** Creates the skill file, or updates it when the name already exists. Needs a token with contents:write. */
+    suspend fun create(name: String, content: String): Skill {
+        if (!isConfigured()) throw IOException("Set the skill repo as owner/repo in Settings.")
+        if (vault.githubPat.isBlank()) throw IOException("A GitHub token with contents:write is needed to create skills.")
+        if (content.isBlank()) throw IOException("The scratchpad is empty: nothing to save as a skill.")
+        val file = safeFileName(name)
+        val path = folder() + "/" + file
 
-    suspend fun matchingSkills(query: String): String {
-        return try {
-            val terms = query.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 3 }.toSet()
-            val files = listSkills()
-            files.mapNotNull { file ->
-                val content = readSkill(file.path).content
-                val haystack = (file.name + " " + content).lowercase()
-                val score = terms.count { haystack.contains(it) }
-                if (score > 0) "## ${file.name}\n$content" else null
-            }.take(4).joinToString("\n\n").take(12000)
+        var sha = ""
+        val existing = Http.call("GET", contentsUrl(path), headers(false))
+        if (existing.ok) {
+            sha = try {
+                JSONObject(existing.body).optString("sha", "")
+            } catch (e: Exception) {
+                ""
+            }
+        }
+        val body = JSONObject()
+        body.put("message", "Add skill $file from SSH Deck")
+        body.put("content", Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
+        if (sha.isNotEmpty()) body.put("sha", sha)
+
+        val res = Http.call("PUT", contentsUrl(path), headers(false), body.toString())
+        if (!res.ok) throw IOException("GitHub refused the write (HTTP ${res.code}): ${Http.errorText(res.body)}")
+        listFetchedAt = 0L
+        val newSha = try {
+            JSONObject(res.body).getJSONObject("content").optString("sha", "")
         } catch (e: Exception) {
-            LogBus.post(LogRole.SYSTEM, "Skill lookup skipped: ${e.message}")
             ""
         }
+        if (newSha.isNotEmpty()) contentCache[newSha] = content
+        return Skill(file, path, newSha)
+    }
+
+    /** Returns the text of the best-matching skills (or an empty string) to append to a prompt. */
+    suspend fun consult(prompt: String, maxSkills: Int = 3, maxChars: Int = 6000): String {
+        if (!isConfigured()) return ""
+        val skills: List<Skill> = try {
+            list()
+        } catch (e: Exception) {
+            LogBus.error("Skills unavailable: ${e.message}")
+            return ""
+        }
+        val promptWords = wordPattern.findAll(prompt.lowercase()).map { it.value }.toSet()
+        if (promptWords.isEmpty()) return ""
+
+        val ranked = skills.map { skill ->
+            val nameWords = wordPattern.findAll(skill.name.lowercase()).map { it.value }.toSet()
+            var score = nameWords.count { promptWords.contains(it) } * 3
+            val cached = contentCache[skill.sha]
+            if (cached != null) {
+                val head = cached.lowercase().take(600)
+                score += promptWords.count { head.contains(it) }
+            }
+            Pair(skill, score)
+        }.filter { it.second > 0 }.sortedByDescending { it.second }.take(maxSkills)
+        if (ranked.isEmpty()) return ""
+
+        val text = StringBuilder()
+        val used = ArrayList<String>()
+        for (entry in ranked) {
+            val skill = entry.first
+            val body: String = try {
+                read(skill)
+            } catch (e: Exception) {
+                LogBus.error("Could not read skill ${skill.name}: ${e.message}")
+                continue
+            }
+            text.append("### Skill: ").append(skill.name).append('\n')
+            text.append(body.trim().take(maxChars)).append("\n\n")
+            used.add(skill.name)
+            if (text.length >= maxChars) break
+        }
+        if (used.isNotEmpty()) LogBus.system("Using skills: " + used.joinToString(", "))
+        return text.toString().take(maxChars * 2)
+    }
+
+    private fun safeFileName(name: String): String {
+        var base = name.trim().replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.')
+        if (base.isEmpty()) base = "skill"
+        return if (base.endsWith(".md") || base.endsWith(".txt")) base else "$base.md"
     }
 }

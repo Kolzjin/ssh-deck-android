@@ -3,226 +3,338 @@ package com.vibed.sshdeck
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.schmizz.sshj.SSHClient
+import net.schmizz.sshj.common.KeyType
 import net.schmizz.sshj.connection.channel.direct.Session
-import java.io.IOException
+import net.schmizz.sshj.transport.verification.HostKeyVerifier
+import net.schmizz.sshj.userauth.keyprovider.KeyProvider
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.PublicKey
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+
+data class ExecResult(val exitCode: Int?, val output: String)
+
+enum class ConnectionState {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED
+}
 
 class SshDeckService : Service() {
-    inner class LocalBinder : Binder() { fun service(): SshDeckService = this@SshDeckService }
+
+    inner class LocalBinder : Binder() {
+        fun service(): SshDeckService = this@SshDeckService
+    }
+
     private val binder = LocalBinder()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val lock = Any()
-    @Volatile private var ssh: SSHClient? = null
-    @Volatile private var reconnectJob: Job? = null
-    @Volatile private var heartbeatJob: Job? = null
-    @Volatile private var desiredConnection = false
-    @Volatile private var keepAlive = false
-    private val connecting = AtomicBoolean(false)
-    private var notificationText = "SSH disconnected"
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    private lateinit var vault: CredentialVault
+    private var sshClient: SSHClient? = null
+    private var heartbeatJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private val _state = MutableStateFlow(ConnectionState.DISCONNECTED)
+    val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
     override fun onCreate() {
         super.onCreate()
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, "SSH Deck connection", NotificationManager.IMPORTANCE_LOW))
+        vault = CredentialVault(applicationContext)
+        createNotificationChannel()
     }
+
+    override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Must happen synchronously before any coroutine or network work.
-        startForeground(NOTIFICATION_ID, buildNotification("SSH disconnected"))
         when (intent?.action) {
-            ACTION_CONNECT -> connect()
-            ACTION_DISCONNECT -> disconnect()
-            ACTION_KEEPALIVE_ON -> setKeepAlive(true)
-            ACTION_KEEPALIVE_OFF -> setKeepAlive(false)
+            ACTION_DISCONNECT -> {
+                vault.autoConnect = false
+                disconnect()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_CONNECT -> {
+                vault.autoConnect = true
+                startAsForeground("Connecting…")
+                connectAsync()
+            }
+            else -> {
+                if (vault.autoConnect && _state.value == ConnectionState.DISCONNECTED) {
+                    startAsForeground("Resuming SSH Deck…")
+                    connectAsync()
+                }
+            }
         }
-        return START_STICKY
+        return if (vault.autoConnect) START_STICKY else START_NOT_STICKY
     }
 
-    private fun buildNotification(text: String): Notification =
-        NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("SSH Deck")
-            .setContentText(text)
-            .setOngoing(true)
-            .build()
-
-    private fun updateNotification(text: String) {
-        notificationText = text
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(text))
+    fun connectAsync() {
+        if (_state.value != ConnectionState.DISCONNECTED) return
+        scope.launch {
+            connectNow()
+        }
     }
 
-    fun connect() {
-        desiredConnection = true
-        reconnectJob?.cancel()
-        reconnectJob = scope.launch { reconnectLoop() }
+    suspend fun connectNow(): Boolean = withContext(Dispatchers.IO) {
+        if (_state.value == ConnectionState.CONNECTED && sshClient?.isConnected == true) return@withContext true
+        _state.value = ConnectionState.CONNECTING
+        startAsForeground("Connecting to ${vault.sshUser}@${vault.sshHost}:${vault.sshPort}…")
+        LogBus.system("Connecting to ${vault.sshUser}@${vault.sshHost}:${vault.sshPort}…")
+
+        try {
+            val client = SSHClient()
+            val host = vault.sshHost.trim()
+            val port = vault.sshPort
+            val hostPort = "$host:$port"
+
+            client.addHostKeyVerifier(object : HostKeyVerifier {
+                override fun verify(hostname: String, p: Int, key: PublicKey): Boolean {
+                    val fp = net.schmizz.sshj.common.SecurityUtils.getFingerprint(key)
+                    val pinned = vault.fingerprint(hostPort)
+                    return if (pinned == null) {
+                        vault.setFingerprint(hostPort, fp)
+                        LogBus.system("Pinned SSH host key (TOFU) for $hostPort: $fp")
+                        true
+                    } else if (pinned == fp) {
+                        true
+                    } else {
+                        LogBus.error("HOST KEY MISMATCH for $hostPort! Expected $pinned, got $fp")
+                        false
+                    }
+                }
+
+                override fun findExistingAlgorithms(hostname: String, p: Int): MutableList<KeyType> =
+                    mutableListOf()
+            })
+
+            client.connectTimeout = 15_000
+            client.connect(host, port)
+
+            if (vault.sshAuth == "key" && vault.sshKey.isNotBlank()) {
+                val keyFile = File(cacheDir, "id_deck_tmp")
+                keyFile.writeText(vault.sshKey)
+                try {
+                    val provider: KeyProvider = if (vault.sshPassphrase.isNotBlank()) {
+                        client.loadKeys(keyFile.absolutePath, vault.sshPassphrase.toCharArray())
+                    } else {
+                        client.loadKeys(keyFile.absolutePath)
+                    }
+                    client.authPublickey(vault.sshUser, provider)
+                } finally {
+                    keyFile.delete()
+                }
+            } else {
+                client.authPassword(vault.sshUser, vault.sshPassword)
+            }
+
+            sshClient = client
+            _state.value = ConnectionState.CONNECTED
+            updateWakeLock()
+            startHeartbeat()
+            updateNotification("Connected to $hostPort")
+            LogBus.ok("Connected to ${vault.sshUser}@$hostPort")
+            true
+        } catch (e: Exception) {
+            LogBus.error("SSH connect failed: ${e.message}")
+            cleanupClient()
+            _state.value = ConnectionState.DISCONNECTED
+            releaseWakeLock()
+            updateNotification("Disconnected")
+            false
+        }
     }
 
     fun disconnect() {
-        desiredConnection = false
-        reconnectJob?.cancel()
         heartbeatJob?.cancel()
-        synchronized(lock) {
-            try { ssh?.disconnect() } catch (_: Exception) {}
-            ssh = null
-        }
-        updateNotification("SSH disconnected")
-        LogBus.post(LogRole.SYSTEM, "SSH disconnected by user")
+        heartbeatJob = null
+        cleanupClient()
+        releaseWakeLock()
+        _state.value = ConnectionState.DISCONNECTED
+        LogBus.system("Disconnected.")
+        stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
-    fun setKeepAlive(enabled: Boolean) {
-        keepAlive = enabled
-        heartbeatJob?.cancel()
-        if (enabled && desiredConnection) startHeartbeat()
-        LogBus.post(LogRole.SYSTEM, "Keep-alive ${if (enabled) "enabled" else "disabled"}")
-    }
-
-    fun isConnected(): Boolean = try {
-        val client = ssh
-        client != null && client.isConnected && client.isAuthenticated
-    } catch (_: Exception) { false }
-
-    suspend fun execute(command: String): String = kotlinx.coroutines.withContext(Dispatchers.IO) {
-        val client = ssh ?: throw IOException("SSH is not connected")
-        if (!client.isConnected || !client.isAuthenticated) {
-            scheduleReconnect()
-            throw IOException("SSH connection is unavailable")
+    suspend fun exec(command: String): ExecResult = withContext(Dispatchers.IO) {
+        val client = sshClient
+        if (client == null || !client.isConnected || !client.isAuthenticated) {
+            return@withContext ExecResult(null, "Not connected.")
         }
+        var session: Session? = null
         try {
-            client.startSession().use { session ->
-                val cmd: Session.Command = session.exec(command)
-                cmd.join(45, TimeUnit.SECONDS)
-                val output = cmd.inputStream.bufferedReader().use { it.readText() }
-                val error = cmd.errorStream.bufferedReader().use { it.readText() }
-                val status = cmd.exitStatus
-                if (status != 0 && status != null) throw IOException("Remote exit $status: ${error.take(1000)}")
-                output
-            }
-        } catch (e: Exception) {
-            if (e is IOException || e.javaClass.simpleName.contains("SSH")) scheduleReconnect()
-            throw e
-        }
-    }
-
-    suspend fun listDirectory(path: String): String {
-        val safe = shellQuote(path.ifBlank { "~" })
-        return execute("ls -la -- $safe")
-    }
-
-    suspend fun readRemoteFile(path: String): String {
-        val safe = shellQuote(path)
-        return execute("if [ -f $safe ]; then base64 -w 0 -- $safe; else echo __SSH_DECK_NOT_FILE__; fi")
-            .trim().let {
-                if (it == "__SSH_DECK_NOT_FILE__") error("Remote path is not a regular file")
-                String(android.util.Base64.decode(it, android.util.Base64.DEFAULT), Charsets.UTF_8)
-            }
-    }
-
-    suspend fun writeRemoteFile(path: String, content: String) {
-        val safe = shellQuote(path)
-        val encoded = android.util.Base64.encodeToString(content.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-        execute("printf '%s' '${encoded.replace("'", "'\\''")}' | base64 -d > $safe")
-    }
-
-    suspend fun createRemoteFile(path: String) { execute("touch -- ${shellQuote(path)}") }
-    suspend fun deleteRemotePath(path: String) { execute("rm -i -- ${shellQuote(path)}") }
-
-    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
-
-    private suspend fun reconnectLoop() {
-        if (!connecting.compareAndSet(false, true)) return
-        try {
-            var backoff = 2000L
-            while (desiredConnection && scope.isActive) {
-                try {
-                    updateNotification("Connecting to SSH…")
-                    val vault = CredentialVault(this)
-                    val client = SSHClient()
-                    client.addHostKeyVerifier { _, _, _ -> true } // LAN-first convenience; see README security note.
-                    client.connect(vault.sshHost, vault.sshPort)
-                    client.authPassword(vault.sshUser, vault.sshPassword)
-                    synchronized(lock) {
-                        try { ssh?.disconnect() } catch (_: Exception) {}
-                        ssh = client
-                    }
-                    updateNotification("SSH connected · ${vault.sshHost}")
-                    LogBus.post(LogRole.OK, "SSH connected to ${vault.sshHost}:${vault.sshPort}")
-                    backoff = 2000L
-                    if (keepAlive) startHeartbeat()
-                    return
-                } catch (e: Exception) {
-                    updateNotification("Reconnecting…")
-                    LogBus.post(LogRole.ERROR, "SSH connect failed: ${e.message ?: e.javaClass.simpleName}")
-                    delay(backoff)
-                    backoff = (backoff * 2).coerceAtMost(30000L)
+            session = client.startSession()
+            val cmd = session.exec(command)
+            val out = ByteArrayOutputStream()
+            val err = ByteArrayOutputStream()
+            cmd.inputStream.copyTo(out)
+            cmd.errorStream.copyTo(err)
+            cmd.join(60, TimeUnit.SECONDS)
+            val combined = buildString {
+                append(out.toString(Charsets.UTF_8.name()))
+                val e = err.toString(Charsets.UTF_8.name())
+                if (e.isNotBlank()) {
+                    if (isNotEmpty()) append("\n")
+                    append(e)
                 }
-            }
+            }.trimEnd()
+            ExecResult(cmd.exitStatus, combined)
+        } catch (e: Exception) {
+            LogBus.error("Exec error: ${e.message}")
+            ExecResult(null, "Error: ${e.message}")
         } finally {
-            connecting.set(false)
+            try {
+                session?.close()
+            } catch (_: Exception) {
+            }
         }
     }
 
-    private fun scheduleReconnect() {
-        if (desiredConnection && (reconnectJob == null || reconnectJob?.isActive != true)) {
-            reconnectJob = scope.launch { reconnectLoop() }
-        }
+    suspend fun captureTmux(sessionName: String = vault.tmuxSession): String {
+        val safe = sessionName.replace("'", "")
+        val res = exec("tmux capture-pane -pt '$safe' -S -80 2>&1 || tmux ls 2>&1 || echo 'tmux unavailable'")
+        return res.output
     }
 
     private fun startHeartbeat() {
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
-            while (isActive && keepAlive && desiredConnection) {
-                delay(CredentialVault(this@SshDeckService).heartbeatSeconds * 1000L)
+            while (isActive) {
+                val intervalMs = vault.heartbeatSec * 1000L
+                delay(intervalMs)
+                if (!vault.keepAlive) continue
+                val client = sshClient
+                if (client == null || !client.isConnected) {
+                    LogBus.system("Heartbeat detected drop; reconnecting…")
+                    _state.value = ConnectionState.DISCONNECTED
+                    if (vault.autoConnect) connectNow()
+                    break
+                }
                 try {
-                    if (!isConnected()) throw IOException("SSH transport/authentication lost")
-                    // A no-op shell probe is portable across sshj versions and Raspberry Pi OS.
-                    execute("echo __ssh_deck_ping__ >/dev/null")
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    LogBus.post(LogRole.ERROR, "Keep-alive failed: ${e.message ?: "connection lost"}")
-                    scheduleReconnect()
-                    return@launch
+                    client.connection.keepAlive.sendKeepAlive()
+                } catch (_: Exception) {
+                    LogBus.system("Keep-alive failed; reconnecting…")
+                    cleanupClient()
+                    _state.value = ConnectionState.DISCONNECTED
+                    if (vault.autoConnect) connectNow()
+                    break
                 }
             }
         }
     }
 
-    override fun onDestroy() {
-        desiredConnection = false
-        keepAlive = false
-        reconnectJob?.cancel()
-        heartbeatJob?.cancel()
-        synchronized(lock) {
-            try { ssh?.disconnect() } catch (_: Exception) {}
-            ssh = null
+    private fun updateWakeLock() {
+        if (vault.keepAlive && _state.value == ConnectionState.CONNECTED) {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sshdeck:keepalive").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        } else {
+            releaseWakeLock()
         }
-        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
+        wakeLock = null
+    }
+
+    private fun cleanupClient() {
+        try {
+            sshClient?.disconnect()
+        } catch (_: Exception) {
+        }
+        sshClient = null
+    }
+
+    private fun startAsForeground(text: String) {
+        val notification = buildNotification(text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun updateNotification(text: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification(text))
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            this,
+            0,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("SSH Deck")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentIntent(pi)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "SSH Deck Connection",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm.createNotificationChannel(channel)
+        }
+    }
+
+    override fun onDestroy() {
+        heartbeatJob?.cancel()
+        cleanupClient()
+        releaseWakeLock()
+        scope.cancel()
         super.onDestroy()
     }
 
     companion object {
-        const val ACTION_CONNECT = "com.vibed.sshdeck.CONNECT"
-        const val ACTION_DISCONNECT = "com.vibed.sshdeck.DISCONNECT"
-        const val ACTION_KEEPALIVE_ON = "com.vibed.sshdeck.KEEPALIVE_ON"
-        const val ACTION_KEEPALIVE_OFF = "com.vibed.sshdeck.KEEPALIVE_OFF"
-        private const val CHANNEL = "ssh_deck_service"
-        private const val NOTIFICATION_ID = 44
+        const val CHANNEL_ID = "ssh_deck_service"
+        const val NOTIFICATION_ID = 1042
+        const val ACTION_CONNECT = "com.vibed.sshdeck.ACTION_CONNECT"
+        const val ACTION_DISCONNECT = "com.vibed.sshdeck.ACTION_DISCONNECT"
     }
 }

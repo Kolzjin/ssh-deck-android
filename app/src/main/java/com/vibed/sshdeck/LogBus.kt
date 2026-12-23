@@ -1,47 +1,70 @@
 package com.vibed.sshdeck
 
-import android.graphics.Color
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import java.text.SimpleDateFormat
+import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.CopyOnWriteArrayList
 
-enum class LogRole(val tint: Int) {
-    AGENT(Color.rgb(192, 132, 252)),
-    USER(Color.rgb(56, 189, 248)),
-    SYSTEM(Color.rgb(148, 163, 184)),
-    ERROR(Color.rgb(248, 113, 113)),
-    OK(Color.rgb(52, 211, 153))
+/** Who a console line belongs to. The colour is applied by the UI. */
+enum class LogRole(val label: String, val argb: Int) {
+    AGENT("AGENT", 0xFFB794F6.toInt()),   // purple
+    USER("USER", 0xFF38BDF8.toInt()),     // sky blue
+    SYSTEM("SYSTEM", 0xFF94A3B8.toInt()), // slate
+    ERROR("ERROR", 0xFFF87171.toInt()),   // red
+    OK("OK", 0xFF34D399.toInt())          // emerald
 }
 
-data class LogEntry(val time: String, val role: LogRole, val message: String) {
-    fun styled(): CharSequence {
-        val line = "[$time] [${role.name}] $message\n"
-        return SpannableString(line).apply {
-            setSpan(ForegroundColorSpan(role.tint), 0, line.indexOf(']') + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            val roleStart = line.indexOf("[${role.name}]")
-            setSpan(ForegroundColorSpan(role.tint), roleStart, roleStart + role.name.length + 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-    }
-}
+data class LogLine(val timeMs: Long, val role: LogRole, val text: String)
 
+/**
+ * Process-wide log stream. Live lines come through [lines]; [snapshot] returns the recent history so a freshly
+ * created screen (rotation, reopened activity) can replay what it missed.
+ */
 object LogBus {
-    private val entries = CopyOnWriteArrayList<LogEntry>()
-    private val _events = MutableSharedFlow<LogEntry>(extraBufferCapacity = 128)
-    val events = _events.asSharedFlow()
-    private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private const val MAX_HISTORY = 1500
 
-    fun post(role: LogRole, message: String) {
-        val entry = LogEntry(clock.format(Date()), role, message)
-        entries.add(entry)
-        while (entries.size > 500) entries.removeAt(0)
-        _events.tryEmit(entry)
+    private val lock = Any()
+    private val history = ArrayDeque<LogLine>()
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val flow = MutableSharedFlow<LogLine>(
+        replay = 0,
+        extraBufferCapacity = 512,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+
+    val lines: SharedFlow<LogLine> = flow.asSharedFlow()
+
+    fun log(role: LogRole, text: String) {
+        val clean = text.trimEnd()
+        if (clean.isEmpty()) return
+        val line = LogLine(System.currentTimeMillis(), role, clean)
+        synchronized(lock) {
+            history.addLast(line)
+            while (history.size > MAX_HISTORY) {
+                history.removeFirst()
+            }
+        }
+        flow.tryEmit(line)
     }
 
-    fun history(): List<LogEntry> = entries.toList()
+    fun agent(text: String) = log(LogRole.AGENT, text)
+    fun user(text: String) = log(LogRole.USER, text)
+    fun system(text: String) = log(LogRole.SYSTEM, text)
+    fun error(text: String) = log(LogRole.ERROR, text)
+    fun ok(text: String) = log(LogRole.OK, text)
+
+    fun snapshot(): List<LogLine> = synchronized(lock) { history.toList() }
+
+    fun clear() {
+        synchronized(lock) { history.clear() }
+    }
+
+    fun format(line: LogLine): String {
+        val time = synchronized(timeFormat) { timeFormat.format(Date(line.timeMs)) }
+        return time + " [" + line.role.label + "] " + line.text
+    }
 }
