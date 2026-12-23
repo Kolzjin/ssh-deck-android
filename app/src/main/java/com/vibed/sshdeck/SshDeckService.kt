@@ -231,7 +231,7 @@ class SshDeckService : Service() {
                     break
                 }
                 try {
-                    client.connection.keepAlive.broadcastKeepAlive()
+                    exec(":")
                 } catch (_: Exception) {
                     LogBus.system("Keep-alive failed; reconnecting…")
                     cleanupClient()
