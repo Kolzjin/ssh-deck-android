@@ -36,6 +36,8 @@ import java.util.concurrent.TimeUnit
 
 data class ExecResult(val exitCode: Int?, val output: String)
 
+data class RemoteEntry(val name: String, val isDirectory: Boolean, val size: Long)
+
 enum class ConnectionState {
     DISCONNECTED,
     CONNECTING,
@@ -237,6 +239,80 @@ class SshDeckService : Service() {
     }
 
     private fun shellQuote(text: String): String = "'" + text.replace("'", "'\\''") + "'"
+
+    suspend fun listDir(path: String): List<RemoteEntry> = withContext(Dispatchers.IO) {
+        val client = sshClient
+        if (client == null || !client.isConnected || !client.isAuthenticated) {
+            return@withContext emptyList()
+        }
+        var sftp: net.schmizz.sshj.sftp.SFTPClient? = null
+        try {
+            sftp = client.newSFTPClient()
+            sftp.ls(path).map { info ->
+                RemoteEntry(
+                    name = info.name,
+                    isDirectory = info.isDirectory,
+                    size = info.attributes.size
+                )
+            }
+        } finally {
+            try {
+                sftp?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun readFile(path: String, maxBytes: Long = 262_144L): String = withContext(Dispatchers.IO) {
+        val client = sshClient
+        if (client == null || !client.isConnected || !client.isAuthenticated) {
+            return@withContext "Not connected."
+        }
+        var sftp: net.schmizz.sshj.sftp.SFTPClient? = null
+        try {
+            sftp = client.newSFTPClient()
+            val attrs = sftp.stat(path)
+            if (attrs.size > maxBytes) {
+                return@withContext "File too large (${attrs.size} bytes > $maxBytes limit)."
+            }
+            val tmp = File(cacheDir, "sftp_read_tmp")
+            try {
+                sftp.get(path, tmp.absolutePath)
+                tmp.readText(Charsets.UTF_8)
+            } finally {
+                tmp.delete()
+            }
+        } finally {
+            try {
+                sftp?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun writeFile(path: String, content: String, executable: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val client = sshClient
+        if (client == null || !client.isConnected || !client.isAuthenticated) {
+            return@withContext false
+        }
+        var sftp: net.schmizz.sshj.sftp.SFTPClient? = null
+        val tmp = File(cacheDir, "sftp_write_tmp")
+        try {
+            tmp.writeText(content, Charsets.UTF_8)
+            sftp = client.newSFTPClient()
+            sftp.put(tmp.absolutePath, path)
+            if (executable) {
+                sftp.chmod(path, 0b111_101_101) // 0755
+            }
+            true
+        } finally {
+            tmp.delete()
+            try {
+                sftp?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     suspend fun captureTmux(sessionName: String = vault.tmuxSession): String {
         val safe = sessionName.replace("'", "")

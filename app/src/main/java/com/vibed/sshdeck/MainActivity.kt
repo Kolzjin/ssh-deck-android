@@ -152,12 +152,17 @@ class MainActivity : AppCompatActivity() {
             text = "Connect"
             setOnClickListener { toggleConnect() }
         }
+        val filesBtn = Button(this).apply {
+            text = "Files"
+            setOnClickListener { showFileBrowserDialog() }
+        }
         val settingsBtn = Button(this).apply {
             text = "Settings"
             setOnClickListener { showSettingsDialog() }
         }
         topBar.addView(statusView)
         topBar.addView(connectBtn)
+        topBar.addView(filesBtn)
         topBar.addView(settingsBtn)
         root.addView(topBar)
 
@@ -339,6 +344,9 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val cmd = withContext(Dispatchers.IO) {
                                 val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
+                        val sftpCtx = withContext(Dispatchers.IO) {
+                            buildSftpContext(svc, text)
+                        }
                                 gemini.commandFromText(text, skillCtx)
                             }
                             LogBus.agent("Command: $cmd")
@@ -370,6 +378,7 @@ class MainActivity : AppCompatActivity() {
                             goal = text,
                             maxSteps = vault.maxSteps,
                             skillContext = skillCtx,
+                            sftpContext = sftpCtx,
                             handle = handle,
                             approve = { cmd ->
                                 if (vault.confirmSteps) confirmCommand(cmd) else true
@@ -412,6 +421,104 @@ class MainActivity : AppCompatActivity() {
             "dmesg", "lsusb", "lspci", "vcgencmd", "raspi-config", "crontab", "reboot"
         )
         return if (firstToken in knownCommands) trimmed else null
+    }
+
+    private suspend fun buildSftpContext(svc: SshDeckService, goal: String): String {
+        return try {
+            val roots = listOf("/home/${vault.sshUser}", "/var/log")
+            val sb = StringBuilder()
+            for (dir in roots) {
+                val entries = svc.listDir(dir)
+                    .filter { it.name != "." && it.name != ".." }
+                    .sortedWith(compareBy<RemoteEntry> { !it.isDirectory }.thenBy { it.name })
+                    .take(25)
+                if (entries.isNotEmpty()) {
+                    sb.append(dir).append(": ")
+                    sb.append(entries.joinToString(", ") { e ->
+                        if (e.isDirectory) "${e.name}/" else "${e.name}(${e.size}B)"
+                    })
+                    sb.append("\n")
+                }
+            }
+            if (goal.lowercase().contains("log")) {
+                val syslog = svc.readFile("/var/log/syslog", maxBytes = 8192L)
+                if (!syslog.startsWith("Not connected.") && !syslog.startsWith("File too large")) {
+                    sb.append("syslog_tail: ").append(syslog.takeLast(1200).replace("\n", " | ")).append("\n")
+                }
+            }
+            sb.toString().trim()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun showFileBrowserDialog(startPath: String = "/home/${vault.sshUser}") {
+        val svc = service
+        if (svc == null || svc.state.value != ConnectionState.CONNECTED) {
+            LogBus.error("Connect to SSH first to browse files.")
+            return
+        }
+        val pathInput = EditText(this).apply { setText(startPath) }
+        AlertDialog.Builder(this)
+            .setTitle("SFTP File Browser")
+            .setView(pathInput)
+            .setPositiveButton("List") { _, _ ->
+                val dir = pathInput.text.toString().trim().ifEmpty { "/" }
+                lifecycleScope.launch {
+                    try {
+                        val entries = svc.listDir(dir)
+                            .filter { it.name != "." && it.name != ".." }
+                            .sortedWith(compareBy<RemoteEntry> { !it.isDirectory }.thenBy { it.name })
+                        val labels = entries.map { e ->
+                            if (e.isDirectory) "[DIR] ${e.name}/" else "${e.name} (${e.size}B)"
+                        }.toTypedArray()
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle(dir)
+                            .setItems(labels) { _, which ->
+                                val chosen = entries[which]
+                                val full = dir.trimEnd('/') + "/" + chosen.name
+                                if (chosen.isDirectory) {
+                                    showFileBrowserDialog(full)
+                                } else {
+                                    openRemoteFileEditor(full)
+                                }
+                            }
+                            .setNegativeButton("Close", null)
+                            .show()
+                    } catch (e: Exception) {
+                        LogBus.error("SFTP list failed: ${e.message}")
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun openRemoteFileEditor(remotePath: String) {
+        val svc = service ?: return
+        lifecycleScope.launch {
+            try {
+                val content = svc.readFile(remotePath)
+                val editor = EditText(this@MainActivity).apply {
+                    setText(content)
+                    typeface = Typeface.MONOSPACE
+                    minLines = 10
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(remotePath)
+                    .setView(editor)
+                    .setPositiveButton("Save (+x)") { _, _ ->
+                        lifecycleScope.launch {
+                            val ok = svc.writeFile(remotePath, editor.text.toString(), executable = true)
+                            if (ok) LogBus.ok("Saved $remotePath") else LogBus.error("Failed to save $remotePath")
+                        }
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            } catch (e: Exception) {
+                LogBus.error("SFTP read failed: ${e.message}")
+            }
+        }
     }
 
     private fun showMaxStepsDialog() {

@@ -87,7 +87,8 @@ class GeminiClient(private val vault: CredentialVault) {
     /** One request, no side effects: returns the command text for the user to review or run. */
     suspend fun commandFromText(request: String, skillContext: String): String {
         var system = COMMAND_SYSTEM
-        if (skillContext.isNotBlank()) {
+        if (sftpContext.isNotBlank()) append("\n[SFTP Snapshot]\n").append(sftpContext.take(4000))
+            if (skillContext.isNotBlank()) {
             system += "\n\nReference skills from the user's library (apply them when relevant):\n" + skillContext
         }
         val contents = JSONArray().put(turn("user", request))
