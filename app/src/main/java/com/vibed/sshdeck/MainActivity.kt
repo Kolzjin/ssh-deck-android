@@ -644,14 +644,10 @@ class MainActivity : AppCompatActivity() {
     private fun refreshConfigSummary() {
         val hostCount = vault.loadHosts().size
         configSummaryView.text =
-            "Active: ${vault.sshUser}@${vault.sshHost}:${vault.sshPort}
-" +
-            "Saved hosts: $hostCount
-" +
-            "Gemini model: ${gemini.currentModel()}
-" +
-            "Skill repo: ${vault.skillRepo.ifBlank { "(none)" }}
-" +
+            "Active: ${vault.sshUser}@${vault.sshHost}:${vault.sshPort}\n" +
+            "Saved hosts: $hostCount\n" +
+            "Gemini model: ${gemini.currentModel()}\n" +
+            "Skill repo: ${vault.skillRepo.ifBlank { "(none)" }}\n" +
             "ASKPASS: ${if (vault.askpassEnabled) "ON" else "OFF"} · Confirm: ${if (vault.confirmSteps) "ON" else "OFF"}"
     }
 
@@ -828,8 +824,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun appendColoredLine(builder: android.text.SpannableStringBuilder, line: LogLine) {
-        if (builder.isNotEmpty()) builder.append('
-')
+        if (builder.isNotEmpty()) builder.append('\n')
         val formatted = LogBus.format(line)
         val start = builder.length
         builder.append(formatted)
