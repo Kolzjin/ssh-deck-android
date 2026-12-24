@@ -101,6 +101,20 @@ data class GeminiValidation(val valid: Boolean, val message: String, val models:
 
 data class GitHubValidation(val valid: Boolean, val login: String?, val message: String)
 
+data class HostProfile(
+    val id: String,
+    val name: String,
+    val host: String,
+    val port: Int = 22,
+    val user: String = "pi",
+    val auth: String = "password",
+    val password: String = "",
+    val key: String = "",
+    val passphrase: String = "",
+    val defaultDir: String = "",
+    val tags: String = ""
+)
+
 data class Snippet(val name: String, val content: String)
 
 /**
@@ -279,6 +293,88 @@ class CredentialVault(context: Context) {
             for (m in value) arr.put(m)
             putString("known_models", arr.toString())
         }
+
+    var activeHostId: String
+        get() = getString("active_host_id", "")
+        set(value) = putString("active_host_id", value.trim())
+
+    fun loadHosts(): List<HostProfile> {
+        return try {
+            val arr = JSONArray(getString("host_profiles", "[]"))
+            val out = ArrayList<HostProfile>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(
+                    HostProfile(
+                        id = o.optString("id"),
+                        name = o.optString("name"),
+                        host = o.optString("host"),
+                        port = o.optInt("port", 22),
+                        user = o.optString("user", "pi"),
+                        auth = o.optString("auth", "password"),
+                        password = o.optString("password"),
+                        key = o.optString("key"),
+                        passphrase = o.optString("passphrase"),
+                        defaultDir = o.optString("defaultDir"),
+                        tags = o.optString("tags")
+                    )
+                )
+            }
+            if (out.isEmpty() && sshHost.isNotBlank()) {
+                listOf(
+                    HostProfile(
+                        id = "default",
+                        name = "Primary Host",
+                        host = sshHost,
+                        port = sshPort,
+                        user = sshUser,
+                        auth = sshAuth,
+                        password = sshPassword,
+                        key = sshKey,
+                        passphrase = sshPassphrase,
+                        defaultDir = "/home/$sshUser",
+                        tags = "migrated"
+                    )
+                )
+            } else {
+                out
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveHosts(list: List<HostProfile>) {
+        val arr = JSONArray()
+        for (h in list) {
+            arr.put(
+                JSONObject()
+                    .put("id", h.id)
+                    .put("name", h.name)
+                    .put("host", h.host)
+                    .put("port", h.port)
+                    .put("user", h.user)
+                    .put("auth", h.auth)
+                    .put("password", h.password)
+                    .put("key", h.key)
+                    .put("passphrase", h.passphrase)
+                    .put("defaultDir", h.defaultDir)
+                    .put("tags", h.tags)
+            )
+        }
+        putString("host_profiles", arr.toString())
+    }
+
+    fun applyHostProfile(profile: HostProfile) {
+        activeHostId = profile.id
+        sshHost = profile.host
+        sshPort = profile.port
+        sshUser = profile.user
+        sshAuth = profile.auth
+        sshPassword = profile.password
+        sshKey = profile.key
+        sshPassphrase = profile.passphrase
+    }
 
     fun loadSnippets(): List<Snippet> {
         return try {
