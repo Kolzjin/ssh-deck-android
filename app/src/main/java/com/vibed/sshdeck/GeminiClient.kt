@@ -49,14 +49,18 @@ private val COMMAND_SYSTEM = """
 """.trimIndent()
 
 private val AGENT_SYSTEM = """
-    You are an operations agent controlling a Raspberry Pi (Raspberry Pi OS / Debian, bash) over SSH. Work toward the user's goal in small steps.
+    You are an operations agent controlling a remote Linux/Unix host over SSH. Work toward the user's goal in small steps.
     Every reply MUST be a single JSON object and nothing else, with exactly these keys:
     {"thought": "short plan for this step", "command": "ONE non-interactive bash command, or an empty string when finished", "done": false, "summary": ""}
     Rules:
     - One command per step. Commands must be non-interactive (no editors, pagers or prompts; use -y or --no-pager where needed).
     - Prefer read-only inspection first. Never run destructive commands (rm -rf, mkfs, dd, shutdown, reboot, overwriting configuration) unless the goal explicitly requires it.
     - After each command you receive its exit code and output. Use them to decide the next step.
-    - When the goal is achieved, or cannot be achieved, set "done" to true, leave "command" empty and explain the outcome in "summary".
+    - Non-zero exit codes, missing commands/tools (127), permission denied, or missing paths are NORMAL observations, NOT reasons to quit. Adapt and try fallbacks:
+      * Missing command/tool: check `command -v` / `which`, try equivalents (e.g. `ss` vs `netstat`, `ip` vs `ifconfig`, `rg`/`grep`, `python3`, `journalctl` vs `/var/log`), or inspect available binaries in `$PATH`.
+      * Permission denied: check `id`, file ownership/permissions, read-only mounts, or retry with `sudo -n` / non-privileged alternatives instead of giving up.
+      * Missing file/service: check parent dirs, alternate paths, or service managers before concluding.
+    - Only set "done": true after you have actually tried reasonable alternatives or confirmed the host genuinely cannot fulfill the goal; when doing so, clearly list what failed and what fallback was tried in "summary".
 """.trimIndent()
 
 class GeminiClient(private val vault: CredentialVault) {
@@ -203,12 +207,23 @@ class GeminiClient(private val vault: CredentialVault) {
             } else {
                 result.output
             }
-            contents.put(
-                turn(
-                    "user",
-                    "Command: $command\nExit code: $code\nOutput:\n$output\n\nContinue. Reply with the JSON object only."
-                )
-            )
+            val hint = when {
+                result.exitCode == 127 || output.contains("not found", ignoreCase = true) ->
+                    "Hint: command/tool missing. Probe alternatives (command -v, PATH, equivalent CLI, or python3) and continue."
+                output.contains("permission denied", ignoreCase = true) || output.contains("operation not permitted", ignoreCase = true) ->
+                    "Hint: permission denied. Inspect permissions/id, try a read-only/alternate path or sudo if appropriate, and continue."
+                result.exitCode != null && result.exitCode != 0 ->
+                    "Hint: non-zero exit ($code). Diagnose and try a fallback approach before finishing."
+                else -> ""
+            }
+            val obsText = buildString {
+                append("Command: ").append(command)
+                append("\nExit code: ").append(code)
+                append("\nOutput:\n").append(output)
+                if (hint.isNotEmpty()) append("\n").append(hint)
+                append("\n\nContinue. Reply with the JSON object only.")
+            }
+            contents.put(turn("user", obsText))
         }
         LogBus.system("Agent reached the step limit ($maxSteps).")
         return "Step limit reached."
