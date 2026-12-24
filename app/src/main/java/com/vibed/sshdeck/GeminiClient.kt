@@ -85,10 +85,12 @@ class GeminiClient(private val vault: CredentialVault) {
     // ---------- natural language -> bash ----------
 
     /** One request, no side effects: returns the command text for the user to review or run. */
-    suspend fun commandFromText(request: String, skillContext: String): String {
+    suspend fun commandFromText(request: String, skillContext: String, sftpContext: String = ""): String {
         var system = COMMAND_SYSTEM
-        if (sftpContext.isNotBlank()) append("\n[SFTP Snapshot]\n").append(sftpContext.take(4000))
-            if (skillContext.isNotBlank()) {
+        if (sftpContext.isNotBlank()) {
+            system += "\n\n[SFTP Snapshot]\n" + sftpContext.take(4000)
+        }
+        if (skillContext.isNotBlank()) {
             system += "\n\nReference skills from the user's library (apply them when relevant):\n" + skillContext
         }
         val contents = JSONArray().put(turn("user", request))
@@ -103,11 +105,15 @@ class GeminiClient(private val vault: CredentialVault) {
         goal: String,
         maxSteps: Int,
         skillContext: String,
+        sftpContext: String = "",
         handle: AgentHandle,
         approve: suspend (String) -> Boolean,
         execute: suspend (String) -> ExecResult
     ): String {
         var system = AGENT_SYSTEM
+        if (sftpContext.isNotBlank()) {
+            system += "\n\n[SFTP Snapshot]\n" + sftpContext.take(4000)
+        }
         if (skillContext.isNotBlank()) {
             system += "\n\nReference skills from the user's library (apply them when relevant):\n" + skillContext
         }

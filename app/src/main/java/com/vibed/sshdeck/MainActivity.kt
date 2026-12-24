@@ -344,9 +344,6 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val cmd = withContext(Dispatchers.IO) {
                                 val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
-                        val sftpCtx = withContext(Dispatchers.IO) {
-                            buildSftpContext(svc, text)
-                        }
                                 gemini.commandFromText(text, skillCtx)
                             }
                             LogBus.agent("Command: $cmd")
@@ -374,6 +371,9 @@ class MainActivity : AppCompatActivity() {
                 agentJob = lifecycleScope.launch {
                     try {
                         val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
+                        val sftpCtx = withContext(Dispatchers.IO) {
+                            buildSftpContext(svc, text)
+                        }
                         val summary = gemini.runAgent(
                             goal = text,
                             maxSteps = vault.maxSteps,
