@@ -25,16 +25,22 @@ data class AgentStep(val thought: String, val command: String, val done: Boolean
 /** Removes accidental markdown fences from a model answer. A fenced block wins over surrounding chatter. */
 internal fun stripFences(text: String): String {
     var t = text.replace("\r\n", "\n").trim()
-    val block = Regex("```[A-Za-z0-9_+.-]*[ \t]*\n([\s\S]*?)\n?```").find(t)
-    if (block != null) {
-        t = block.groupValues[1]
-    } else {
-        t = t.replace(Regex("^```[A-Za-z0-9_+.-]*[ \t]*\n?"), "")
-        t = t.replace(Regex("\n?```\s*\$"), "")
+    val openIdx = t.indexOf("```")
+    if (openIdx >= 0) {
+        val lineEnd = t.indexOf('\n', openIdx)
+        if (lineEnd >= 0) {
+            val closeIdx = t.indexOf("```", lineEnd + 1)
+            if (closeIdx >= 0) {
+                return t.substring(lineEnd + 1, closeIdx).trim()
+            }
+            t = t.substring(lineEnd + 1).trim()
+        }
+    }
+    if (t.endsWith("```")) {
+        t = t.removeSuffix("```").trim()
     }
     return t.trim()
 }
-
 private val COMMAND_SYSTEM = """
     You translate the user's request into ONE ready-to-run bash command, or a very short script, for a Raspberry Pi running Raspberry Pi OS (Debian, bash).
     Output ONLY the command text. No markdown code fences, no explanations, no commentary.
@@ -56,8 +62,8 @@ private val AGENT_SYSTEM = """
 class GeminiClient(private val vault: CredentialVault) {
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
-        val FALLBACK_MODELS: List<String> = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro")
+        const val DEFAULT_MODEL = "gemini-3.8-flash"
+        val FALLBACK_MODELS: List<String> = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
         private const val MAX_OBSERVATION_CHARS = 4000
         private const val MAX_RETRIES_PER_MODEL = 3
     }
