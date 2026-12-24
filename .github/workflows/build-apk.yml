@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -17,6 +19,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          check-latest: true
+
+      - name: Verify Java & Gradle
+        run: |
+          java -version
+          echo "JAVA_HOME=$JAVA_HOME"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
