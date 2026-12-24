@@ -62,8 +62,8 @@ private val AGENT_SYSTEM = """
 class GeminiClient(private val vault: CredentialVault) {
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.8-flash"
-        val FALLBACK_MODELS: List<String> = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        val FALLBACK_MODELS: List<String> = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
         private const val MAX_OBSERVATION_CHARS = 4000
         private const val MAX_RETRIES_PER_MODEL = 3
     }

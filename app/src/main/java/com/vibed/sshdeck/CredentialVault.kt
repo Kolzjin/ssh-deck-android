@@ -245,7 +245,7 @@ class CredentialVault(context: Context) {
 
     var maxSteps: Int
         get() = getInt("max_steps", 8)
-        set(value) = putString("max_steps", value.coerceIn(1, 20).toString())
+        set(value) = putString("max_steps", value.coerceIn(1, 200).toString())
 
     var confirmSteps: Boolean
         get() = getBool("confirm_steps", true)

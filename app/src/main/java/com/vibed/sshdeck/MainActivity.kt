@@ -49,11 +49,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var inputBox: EditText
     private lateinit var modeLabel: TextView
 
-    private var mode = Mode.RAW
+    private var mode = Mode.AI_CMD
+    private var stepsButton: Button? = null
 
     private enum class Mode(val label: String) {
-        RAW("SSH Raw"),
-        TMUX("tmux Log"),
         AI_CMD("AI Cmd"),
         AGENT("Agent")
     }
@@ -174,15 +173,13 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     mode = m
                     modeLabel.text = "Mode: ${m.label}"
-                    if (m == Mode.TMUX) {
-                        lifecycleScope.launch {
-                            val snap = service?.captureTmux() ?: "Service not bound."
-                            LogBus.system("tmux (${vault.tmuxSession}):\n$snap")
-                        }
-                    }
                 }
             }
             modeBar.addView(b)
+        }
+        stepsButton = Button(this).apply {
+            text = "Steps: ${vault.maxSteps}"
+            setOnClickListener { showMaxStepsDialog() }
         }
         val stopBtn = Button(this).apply {
             text = "Stop"
@@ -191,6 +188,7 @@ class MainActivity : AppCompatActivity() {
                 agentJob?.cancel()
             }
         }
+        modeBar.addView(stepsButton)
         modeBar.addView(stopBtn)
         modeScroll.addView(modeBar)
         root.addView(modeScroll)
@@ -229,7 +227,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 12, 0, 0)
         }
         inputBox = EditText(this).apply {
-            hint = "Command or goal…"
+            hint = "SSH command or natural-language request…"
             setHintTextColor(muted)
             setTextColor(fg)
             setBackgroundColor(surface)
@@ -325,41 +323,38 @@ class MainActivity : AppCompatActivity() {
         }
 
         when (mode) {
-            Mode.RAW -> {
-                lifecycleScope.launch {
-                    val res = svc.exec(text)
-                    if (res.output.isNotBlank()) LogBus.ok(res.output)
-                    LogBus.system("exit=${res.exitCode ?: "unknown"}")
-                }
-            }
-            Mode.TMUX -> {
-                lifecycleScope.launch {
-                    val safe = vault.tmuxSession.replace("'", "")
-                    val escaped = text.replace("'", "'\\''")
-                    svc.exec("tmux send-keys -t '$safe' '$escaped' Enter")
-                    val snap = svc.captureTmux()
-                    if (snap.isNotBlank()) LogBus.system(snap)
-                }
-            }
             Mode.AI_CMD -> {
-                lifecycleScope.launch {
-                    try {
-                        val cmd = withContext(Dispatchers.IO) {
-                            val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
-                            gemini.commandFromText(text, skillCtx)
+                val directCmd = extractDirectSshCommand(text)
+                if (directCmd != null) {
+                    lifecycleScope.launch {
+                        val res = svc.exec(directCmd)
+                        if (res.output.isNotBlank()) {
+                            if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
                         }
-                        LogBus.agent("Command: $cmd")
-                        if (vault.confirmSteps) {
-                            if (!confirmCommand(cmd)) {
-                                LogBus.system("Cancelled.")
-                                return@launch
-                            }
-                        }
-                        val res = svc.exec(cmd)
-                        if (res.output.isNotBlank()) LogBus.ok(res.output)
                         LogBus.system("exit=${res.exitCode ?: "unknown"}")
-                    } catch (e: Exception) {
-                        LogBus.error("AI Cmd failed: ${e.message}")
+                    }
+                } else {
+                    lifecycleScope.launch {
+                        try {
+                            val cmd = withContext(Dispatchers.IO) {
+                                val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
+                                gemini.commandFromText(text, skillCtx)
+                            }
+                            LogBus.agent("Command: $cmd")
+                            if (vault.confirmSteps) {
+                                if (!confirmCommand(cmd)) {
+                                    LogBus.system("Cancelled.")
+                                    return@launch
+                                }
+                            }
+                            val res = svc.exec(cmd)
+                            if (res.output.isNotBlank()) {
+                                if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
+                            }
+                            LogBus.system("exit=${res.exitCode ?: "unknown"}")
+                        } catch (e: Exception) {
+                            LogBus.error("AI Cmd failed: ${e.message}")
+                        }
                     }
                 }
             }
@@ -389,6 +384,71 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun extractDirectSshCommand(input: String): String? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+        // Explicit raw prefix: "!ls -la"
+        if (trimmed.startsWith("!")) {
+            return trimmed.removePrefix("!").trim().ifEmpty { null }
+        }
+        // Shell operators indicate a direct command
+        if (listOf("|", "&&", "||", ">>", ">", "$(", ";").any { trimmed.contains(it) }) {
+            return trimmed
+        }
+        val firstToken = trimmed.split(" ", "\t").first().lowercase()
+        val knownCommands = setOf(
+            "ls", "cd", "pwd", "cat", "head", "tail", "less", "more", "grep", "egrep",
+            "find", "locate", "which", "whereis", "echo", "printf", "touch", "mkdir",
+            "rmdir", "rm", "cp", "mv", "ln", "chmod", "chown", "tar", "zip", "unzip",
+            "df", "du", "free", "uptime", "uname", "whoami", "id", "hostname", "date",
+            "ps", "top", "htop", "kill", "pkill", "systemctl", "journalctl", "service",
+            "sudo", "su", "apt", "apt-get", "dpkg", "pip", "pip3", "python", "python3",
+            "node", "npm", "git", "docker", "docker-compose", "podman", "bash", "sh",
+            "curl", "wget", "ping", "ip", "ifconfig", "ss", "netstat", "dig", "nslookup",
+            "ssh", "scp", "rsync", "tmux", "screen", "env", "export", "history", "clear",
+            "dmesg", "lsusb", "lspci", "vcgencmd", "raspi-config", "crontab", "reboot"
+        )
+        return if (firstToken in knownCommands) trimmed else null
+    }
+
+    private fun showMaxStepsDialog() {
+        val presets = arrayOf("4", "8", "12", "20", "30", "50", "Custom…")
+        val current = vault.maxSteps
+        AlertDialog.Builder(this)
+            .setTitle("Agent Max Steps (current: $current)")
+            .setItems(presets) { _, which ->
+                if (which < presets.size - 1) {
+                    val chosen = presets[which].toInt()
+                    vault.maxSteps = chosen
+                    stepsButton?.text = "Steps: ${vault.maxSteps}"
+                    LogBus.system("Agent max steps set to ${vault.maxSteps}.")
+                } else {
+                    val input = EditText(this).apply {
+                        inputType = InputType.TYPE_CLASS_NUMBER
+                        setText(vault.maxSteps.toString())
+                        hint = "1 - 200"
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Custom Max Steps")
+                        .setView(input)
+                        .setPositiveButton("Set") { _, _ ->
+                            val parsed = input.text.toString().trim().toIntOrNull()
+                            if (parsed != null && parsed >= 1) {
+                                vault.maxSteps = parsed.coerceIn(1, 200)
+                                stepsButton?.text = "Steps: ${vault.maxSteps}"
+                                LogBus.system("Agent max steps set to ${vault.maxSteps}.")
+                            } else {
+                                LogBus.error("Enter a valid step count (1-200).")
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private suspend fun confirmCommand(command: String): Boolean = suspendCancellableCoroutine { cont ->
@@ -440,7 +500,12 @@ class MainActivity : AppCompatActivity() {
             text = "Keep-Alive wake lock"
             isChecked = vault.keepAlive
         }
-        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, confirmCb, keepAliveCb).forEach { box.addView(it) }
+        val maxStepsEt = EditText(this).apply {
+            hint = "Agent Max Steps (1-200)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(vault.maxSteps.toString())
+        }
+        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, maxStepsEt, confirmCb, keepAliveCb).forEach { box.addView(it) }
 
         val scroll = ScrollView(this).apply { addView(box) }
         AlertDialog.Builder(this)
@@ -453,6 +518,11 @@ class MainActivity : AppCompatActivity() {
                 vault.geminiKey = geminiEt.text.toString()
                 vault.skillRepo = repoEt.text.toString()
                 vault.githubPat = patEt.text.toString()
+                val parsedSteps = maxStepsEt.text.toString().trim().toIntOrNull()
+                if (parsedSteps != null && parsedSteps >= 1) {
+                    vault.maxSteps = parsedSteps.coerceIn(1, 200)
+                    stepsButton?.text = "Steps: ${vault.maxSteps}"
+                }
                 vault.confirmSteps = confirmCb.isChecked
                 vault.keepAlive = keepAliveCb.isChecked
                 renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
