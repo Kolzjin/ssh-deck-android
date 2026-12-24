@@ -85,8 +85,11 @@ class GeminiClient(private val vault: CredentialVault) {
     // ---------- natural language -> bash ----------
 
     /** One request, no side effects: returns the command text for the user to review or run. */
-    suspend fun commandFromText(request: String, skillContext: String, sftpContext: String = ""): String {
+    suspend fun commandFromText(request: String, skillContext: String, sftpContext: String = "", hostContext: String = ""): String {
         var system = COMMAND_SYSTEM
+        if (hostContext.isNotBlank()) {
+            system += "\n\n[Target Host]\n" + hostContext.take(1000)
+        }
         if (sftpContext.isNotBlank()) {
             system += "\n\n[SFTP Snapshot]\n" + sftpContext.take(4000)
         }
@@ -106,11 +109,15 @@ class GeminiClient(private val vault: CredentialVault) {
         maxSteps: Int,
         skillContext: String,
         sftpContext: String = "",
+        hostContext: String = "",
         handle: AgentHandle,
         approve: suspend (String) -> Boolean,
         execute: suspend (String) -> ExecResult
     ): String {
         var system = AGENT_SYSTEM
+        if (hostContext.isNotBlank()) {
+            system += "\n\n[Target Host]\n" + hostContext.take(1000)
+        }
         if (sftpContext.isNotBlank()) {
             system += "\n\n[SFTP Snapshot]\n" + sftpContext.take(4000)
         }
@@ -128,13 +135,51 @@ class GeminiClient(private val vault: CredentialVault) {
             }
             step++
             LogBus.agent("Step $step/$maxSteps: asking ${currentModel()}…")
-            val reply = generate(system, contents, true)
+            val reply = try {
+                generate(system, contents, true)
+            } catch (e: GeminiException) {
+                if (e.message?.contains("empty answer", ignoreCase = true) == true ||
+                    e.message?.contains("no answer", ignoreCase = true) == true
+                ) {
+                    LogBus.system("Empty model response on step $step; retrying with explicit JSON nudge…")
+                    contents.put(
+                        turn(
+                            "user",
+                            "Your previous reply was empty. Reply with a valid JSON object: {\"thought\": \"...\", \"command\": \"...\", \"done\": false, \"summary\": \"\"}."
+                        )
+                    )
+                    try {
+                        generate(system, contents, true)
+                    } catch (e2: GeminiException) {
+                        val fallback = "Agent received repeated empty responses after step ${step - 1}."
+                        LogBus.error("$fallback (${e2.message})")
+                        return fallback
+                    }
+                } else {
+                    throw e
+                }
+            }
             contents.put(turn("model", reply))
             val plan = parseStep(reply)
 
             if (plan.thought.isNotBlank()) LogBus.agent("Plan: ${plan.thought}")
-            if (plan.done || plan.command.isBlank()) {
+            if (plan.done) {
                 val summary = if (plan.summary.isBlank()) "Finished." else plan.summary
+                LogBus.ok("Agent finished: $summary")
+                return summary
+            }
+            if (plan.command.isBlank()) {
+                if (step < maxSteps) {
+                    LogBus.system("Agent returned no command; asking for next action or summary…")
+                    contents.put(
+                        turn(
+                            "user",
+                            "No command was provided. Either provide one non-interactive bash command in \"command\" or set \"done\": true with a \"summary\"."
+                        )
+                    )
+                    continue
+                }
+                val summary = if (plan.summary.isBlank()) "Finished with no further commands." else plan.summary
                 LogBus.ok("Agent finished: $summary")
                 return summary
             }

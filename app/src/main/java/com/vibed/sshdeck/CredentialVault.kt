@@ -212,7 +212,7 @@ class CredentialVault(context: Context) {
         set(value) = putString("skill_folder", value.trim())
 
     var sshHost: String
-        get() = getString("ssh_host", "10.0.0.124")
+        get() = getString("ssh_host", "")
         set(value) = putString("ssh_host", value.trim())
 
     var sshPort: Int
@@ -374,6 +374,25 @@ class CredentialVault(context: Context) {
         sshPassword = profile.password
         sshKey = profile.key
         sshPassphrase = profile.passphrase
+    }
+
+    fun syncActiveHostFromSettings() {
+        val list = loadHosts().toMutableList()
+        if (list.isEmpty()) return
+        val idx = list.indexOfFirst { it.id == activeHostId }.takeIf { it >= 0 } ?: 0
+        val cur = list[idx]
+        val updated = cur.copy(
+            host = sshHost,
+            port = sshPort,
+            user = sshUser,
+            auth = sshAuth,
+            password = sshPassword,
+            key = sshKey,
+            passphrase = sshPassphrase
+        )
+        list[idx] = updated
+        activeHostId = updated.id
+        saveHosts(list)
     }
 
     fun loadSnippets(): List<Snippet> {

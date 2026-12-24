@@ -521,6 +521,12 @@ class MainActivity : AppCompatActivity() {
             setTextColor(mutedColor)
             isChecked = true
         }
+        val newFileBtn = Button(this).apply {
+            text = "New"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { promptNewRemoteFile() }
+        }
         val saveBtn = Button(this).apply {
             text = "Save Changes"
             isAllCaps = false
@@ -528,6 +534,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { saveCurrentRemoteFile() }
         }
         editorHeader.addView(fileEditorTitle)
+        editorHeader.addView(newFileBtn)
         editorHeader.addView(execToggleCb)
         editorHeader.addView(saveBtn)
         editorCard.addView(editorHeader)
@@ -634,7 +641,19 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(title)
         card.addView(configSummaryView)
+        val snippetsBtn = Button(this).apply {
+            text = "Snippets & Scripts"
+            isAllCaps = false
+            setOnClickListener { showSnippetsDialog() }
+        }
+        val skillsBtn = Button(this).apply {
+            text = "GitHub Skills Library"
+            isAllCaps = false
+            setOnClickListener { showSkillsDialog() }
+        }
         card.addView(hostsBtn)
+        card.addView(snippetsBtn)
+        card.addView(skillsBtn)
         card.addView(settingsBtn)
         col.addView(card)
         scroll.addView(col)
@@ -756,6 +775,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun promptNewRemoteFile() {
+        val base = currentBrowsePath.ifBlank { defaultBrowserPath() }.trimEnd('/')
+        val input = EditText(this).apply {
+            hint = "filename (e.g. deploy.sh)"
+            setText("$base/script.sh")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("New Remote File")
+            .setView(input)
+            .setPositiveButton("Create") { _, _ ->
+                val target = input.text.toString().trim()
+                if (target.isEmpty()) return@setPositiveButton
+                currentEditingPath = target
+                fileEditorTitle.text = target
+                fileEditorView.setText("")
+                LogBus.system("Drafting new file $target — tap Save Changes to write.")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun saveCurrentRemoteFile() {
         val path = currentEditingPath
         val svc = service
@@ -776,6 +816,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
     private fun runGitAction(subcmd: String) {
         val svc = service
         if (svc == null || svc.state.value != ConnectionState.CONNECTED) {
@@ -783,7 +825,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val dir = currentBrowsePath.ifBlank { defaultBrowserPath() }
-        val cmd = "git -C '$dir' $subcmd"
+        val cmd = "git -C ${shellQuote(dir)} $subcmd"
         LogBus.user(cmd)
         lifecycleScope.launch {
             val res = execCommandWithAskpass(svc, cmd)
@@ -890,7 +932,7 @@ class MainActivity : AppCompatActivity() {
                         try {
                             val cmd = withContext(Dispatchers.IO) {
                                 val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
-                                gemini.commandFromText(text, skillCtx)
+                                gemini.commandFromText(text, skillCtx, buildSftpContext(svc, text), buildHostContext())
                             }
                             LogBus.agent("Command: $cmd")
                             if (vault.confirmSteps && !confirmCommand(cmd)) {
@@ -921,6 +963,7 @@ class MainActivity : AppCompatActivity() {
                             maxSteps = vault.maxSteps,
                             skillContext = skillCtx,
                             sftpContext = sftpCtx,
+                            hostContext = buildHostContext(),
                             handle = handle,
                             approve = { cmd -> if (vault.confirmSteps) confirmCommand(cmd) else true },
                             execute = { cmd -> execCommandWithAskpass(svc, cmd) }
@@ -1037,12 +1080,22 @@ class MainActivity : AppCompatActivity() {
             setText(existing?.password ?: "")
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val keyEt = EditText(this).apply {
+            hint = "SSH Private Key (PEM/OpenSSH, if auth=key)"
+            setText(existing?.key ?: "")
+            minLines = 3
+        }
+        val passPhraseEt = EditText(this).apply {
+            hint = "Key Passphrase (optional)"
+            setText(existing?.passphrase ?: "")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
         val dirEt = EditText(this).apply {
             hint = "Default SFTP dir (optional, e.g. /opt/app)"
             setText(existing?.defaultDir ?: "")
         }
         val tagsEt = EditText(this).apply { hint = "Tags (e.g. pi, lab, prod)"; setText(existing?.tags ?: "") }
-        listOf(nameEt, hostEt, portEt, userEt, authEt, passEt, dirEt, tagsEt).forEach { box.addView(it) }
+        listOf(nameEt, hostEt, portEt, userEt, authEt, passEt, keyEt, passPhraseEt, dirEt, tagsEt).forEach { box.addView(it) }
 
         AlertDialog.Builder(this)
             .setTitle(if (existing == null) "Add Host" else "Edit Host")
@@ -1061,8 +1114,8 @@ class MainActivity : AppCompatActivity() {
                     user = userEt.text.toString().trim().ifEmpty { "root" },
                     auth = if (authEt.text.toString().trim().equals("key", true)) "key" else "password",
                     password = passEt.text.toString(),
-                    key = existing?.key ?: "",
-                    passphrase = existing?.passphrase ?: "",
+                    key = keyEt.text.toString(),
+                    passphrase = passPhraseEt.text.toString(),
                     defaultDir = dirEt.text.toString().trim(),
                     tags = tagsEt.text.toString().trim()
                 )
@@ -1079,9 +1132,19 @@ class MainActivity : AppCompatActivity() {
     }
 
 
+    private fun buildHostContext(): String {
+        val hosts = vault.loadHosts()
+        val active = hosts.firstOrNull { it.id == vault.activeHostId } ?: hosts.firstOrNull()
+        val label = active?.name?.takeIf { it.isNotBlank() } ?: vault.sshHost
+        val tags = active?.tags?.takeIf { it.isNotBlank() } ?: "none"
+        val defDir = active?.defaultDir?.takeIf { it.isNotBlank() } ?: "/home/${vault.sshUser}"
+        return "name=$label, endpoint=${vault.sshUser}@${vault.sshHost}:${vault.sshPort}, auth=${vault.sshAuth}, tags=$tags, defaultDir=$defDir, browseDir=${currentBrowsePath.ifBlank { defDir }}"
+    }
+
     private suspend fun buildSftpContext(svc: SshDeckService, goal: String): String {
         return try {
-            val roots = listOf("/home/${vault.sshUser}", "/var/log")
+            val browse = currentBrowsePath.ifBlank { defaultBrowserPath() }
+            val roots = listOf(browse, "/home/${vault.sshUser}", "/var/log").distinct()
             val sb = StringBuilder()
             for (dir in roots) {
                 val entries = svc.listDir(dir)
@@ -1095,6 +1158,10 @@ class MainActivity : AppCompatActivity() {
                     })
                     sb.append("\n")
                 }
+            }
+            val recentLogs = LogBus.snapshot().takeLast(12).joinToString(" | ") { LogBus.format(it) }
+            if (recentLogs.isNotBlank()) {
+                sb.append("recent_deck_logs: ").append(recentLogs.takeLast(1200)).append("\n")
             }
             if (goal.lowercase().contains("log")) {
                 val syslog = svc.readFile("/var/log/syslog", maxBytes = 8192L)
@@ -1223,6 +1290,153 @@ class MainActivity : AppCompatActivity() {
     }
 
 
+    private fun showSnippetsDialog() {
+        val items = vault.loadSnippets().toMutableList()
+        val labels = items.map { "${it.name} (${it.content.length} chars)" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Snippets & Scripts")
+            .setNeutralButton("+ New") { _, _ -> showSnippetEditorDialog(null, items) }
+            .setNegativeButton("Close", null)
+            .apply {
+                if (labels.isNotEmpty()) {
+                    setItems(labels) { _, which ->
+                        val snip = items[which]
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle(snip.name)
+                            .setItems(arrayOf("Run on Host", "Load into Editor", "Edit", "Delete")) { _, act ->
+                                when (act) {
+                                    0 -> {
+                                        val svc = service
+                                        if (svc == null || svc.state.value != ConnectionState.CONNECTED) {
+                                            LogBus.error("Connect over SSH first.")
+                                        } else {
+                                            LogBus.user("[snippet:${snip.name}]")
+                                            switchTab(Tab.RUN)
+                                            lifecycleScope.launch {
+                                                val res = execCommandWithAskpass(svc, snip.content)
+                                                if (res.output.isNotBlank()) {
+                                                    if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
+                                                }
+                                                LogBus.system("exit=${res.exitCode ?: "unknown"}")
+                                            }
+                                        }
+                                    }
+                                    1 -> {
+                                        fileEditorView.setText(snip.content)
+                                        switchTab(Tab.FILES)
+                                        LogBus.system("Loaded snippet ${snip.name} into File Editor.")
+                                    }
+                                    2 -> showSnippetEditorDialog(snip, items)
+                                    3 -> {
+                                        items.removeAt(which)
+                                        vault.saveSnippets(items)
+                                        LogBus.system("Deleted snippet ${snip.name}.")
+                                    }
+                                }
+                            }
+                            .show()
+                    }
+                } else {
+                    setMessage("No snippets or scripts saved yet. Tap + New to store reusable commands or scripts.")
+                }
+            }
+            .show()
+    }
+
+    private fun showSnippetEditorDialog(existing: Snippet?, items: MutableList<Snippet>) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 12)
+        }
+        val nameEt = EditText(this).apply { hint = "Name (e.g. tail-logs, deploy)"; setText(existing?.name ?: "") }
+        val bodyEt = EditText(this).apply {
+            hint = "Command or script body"
+            setText(existing?.content ?: "")
+            typeface = Typeface.MONOSPACE
+            minLines = 6
+        }
+        box.addView(nameEt)
+        box.addView(bodyEt)
+        AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "New Snippet / Script" else "Edit Snippet")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val n = nameEt.text.toString().trim().ifEmpty { "snippet" }
+                val c = bodyEt.text.toString()
+                val updated = Snippet(n, c)
+                val idx = items.indexOfFirst { it.name == existing?.name }
+                if (idx >= 0) items[idx] = updated else items.add(updated)
+                vault.saveSnippets(items)
+                LogBus.ok("Saved snippet $n.")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showSkillsDialog() {
+        if (!skillSync.isConfigured()) {
+            LogBus.error("Set Skill Repo (owner/repo) in Settings first.")
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                val skills = withContext(Dispatchers.IO) { skillSync.list(force = true) }
+                val labels = skills.map { it.name }.toTypedArray()
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("GitHub Skills (${vault.skillRepo})")
+                    .setNeutralButton("+ Save Scratchpad") { _, _ ->
+                        val nameInput = EditText(this@MainActivity).apply { hint = "skill-name.md" }
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Publish Skill to GitHub")
+                            .setView(nameInput)
+                            .setPositiveButton("Publish") { _, _ ->
+                                val n = nameInput.text.toString().trim()
+                                val content = fileEditorView.text.toString().ifBlank { vault.scratchpad }
+                                lifecycleScope.launch {
+                                    try {
+                                        val created = withContext(Dispatchers.IO) { skillSync.create(n, content) }
+                                        LogBus.ok("Published skill ${created.path}")
+                                    } catch (e: Exception) {
+                                        LogBus.error("Skill publish failed: ${e.message}")
+                                    }
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    .setNegativeButton("Close", null)
+                    .apply {
+                        if (labels.isNotEmpty()) {
+                            setItems(labels) { _, which ->
+                                val sk = skills[which]
+                                lifecycleScope.launch {
+                                    try {
+                                        val body = withContext(Dispatchers.IO) { skillSync.read(sk) }
+                                        AlertDialog.Builder(this@MainActivity)
+                                            .setTitle(sk.name)
+                                            .setMessage(body.take(2500))
+                                            .setPositiveButton("Use in Editor") { _, _ ->
+                                                fileEditorView.setText(body)
+                                                switchTab(Tab.FILES)
+                                            }
+                                            .setNegativeButton("Close", null)
+                                            .show()
+                                    } catch (e: Exception) {
+                                        LogBus.error("Skill read failed: ${e.message}")
+                                    }
+                                }
+                            }
+                        } else {
+                            setMessage("No markdown/text skills found in ${vault.skillFolder}.")
+                        }
+                    }
+                    .show()
+            } catch (e: Exception) {
+                LogBus.error("Skills list failed: ${e.message}")
+            }
+        }
+    }
+
     private fun showSettingsDialog() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1284,6 +1498,7 @@ class MainActivity : AppCompatActivity() {
                 vault.askpassEnabled = askpassCb.isChecked
                 vault.confirmSteps = confirmCb.isChecked
                 vault.keepAlive = keepAliveCb.isChecked
+                vault.syncActiveHostFromSettings()
                 renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
                 LogBus.system("Settings saved.")
             }
