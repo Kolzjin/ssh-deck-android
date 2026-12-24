@@ -225,6 +225,19 @@ class SshDeckService : Service() {
         }
     }
 
+    /**
+     * Runs a command over SSH; if [sudoPassword] is supplied, pipes it safely via stdin
+     * to `sudo -S -p ''` without writing a helper script or password to Pi disk.
+     */
+    suspend fun execWithAskpass(command: String, sudoPassword: String?): ExecResult {
+        val secret = sudoPassword?.takeIf { it.isNotEmpty() } ?: return exec(command)
+        val b64 = android.util.Base64.encodeToString(secret.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val wrapped = "printf '%s' '$b64' | base64 -d | sudo -S -p '' sh -c " + shellQuote(command)
+        return exec(wrapped)
+    }
+
+    private fun shellQuote(text: String): String = "'" + text.replace("'", "'\\''") + "'"
+
     suspend fun captureTmux(sessionName: String = vault.tmuxSession): String {
         val safe = sessionName.replace("'", "")
         val res = exec("tmux capture-pane -pt '$safe' -S -80 2>&1 || tmux ls 2>&1 || echo 'tmux unavailable'")

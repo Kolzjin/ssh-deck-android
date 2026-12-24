@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
 
     private var mode = Mode.AI_CMD
     private var stepsButton: Button? = null
+    private var sessionAskpassSecret: String? = null
 
     private enum class Mode(val label: String) {
         AI_CMD("AI Cmd"),
@@ -327,7 +328,7 @@ class MainActivity : AppCompatActivity() {
                 val directCmd = extractDirectSshCommand(text)
                 if (directCmd != null) {
                     lifecycleScope.launch {
-                        val res = svc.exec(directCmd)
+                        val res = execCommandWithAskpass(svc, directCmd)
                         if (res.output.isNotBlank()) {
                             if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
                         }
@@ -347,7 +348,7 @@ class MainActivity : AppCompatActivity() {
                                     return@launch
                                 }
                             }
-                            val res = svc.exec(cmd)
+                            val res = execCommandWithAskpass(svc, cmd)
                             if (res.output.isNotBlank()) {
                                 if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
                             }
@@ -374,7 +375,7 @@ class MainActivity : AppCompatActivity() {
                                 if (vault.confirmSteps) confirmCommand(cmd) else true
                             },
                             execute = { cmd ->
-                                svc.exec(cmd)
+                                execCommandWithAskpass(svc, cmd)
                             }
                         )
                         LogBus.ok("Summary: $summary")
@@ -451,6 +452,62 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun needsAskpass(res: ExecResult): Boolean {
+        if (res.exitCode == 0) return false
+        val low = res.output.lowercase()
+        return low.contains("sudo: a password is required") ||
+            low.contains("sudo: no tty present") ||
+            low.contains("password:") ||
+            low.contains("passphrase") ||
+            low.contains("askpass")
+    }
+
+    private suspend fun promptAskpass(promptText: String): String? = suspendCancellableCoroutine { cont ->
+        val input = EditText(this).apply {
+            hint = "Enter sudo / askpass secret"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("SSH_ASKPASS Prompt")
+            .setMessage(promptText)
+            .setView(input)
+            .setPositiveButton("Send") { _, _ ->
+                if (cont.isActive) cont.resume(input.text.toString())
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                if (cont.isActive) cont.resume(null)
+            }
+            .setOnCancelListener {
+                if (cont.isActive) cont.resume(null)
+            }
+            .create()
+        cont.invokeOnCancellation { dialog.dismiss() }
+        dialog.show()
+    }
+
+    private suspend fun execCommandWithAskpass(svc: SshDeckService, command: String): ExecResult {
+        var res = svc.exec(command)
+        if (!vault.askpassEnabled || !needsAskpass(res)) return res
+
+        var secret = sessionAskpassSecret
+        if (secret.isNullOrEmpty()) {
+            secret = promptAskpass("Command requested authentication:\n$command")
+            if (secret.isNullOrEmpty()) return res
+            sessionAskpassSecret = secret
+        }
+
+        res = svc.execWithAskpass(command, secret)
+        if (needsAskpass(res)) {
+            sessionAskpassSecret = null
+            val retrySecret = promptAskpass("Previous secret was rejected. Retry for:\n$command")
+            if (!retrySecret.isNullOrEmpty()) {
+                sessionAskpassSecret = retrySecret
+                res = svc.execWithAskpass(command, retrySecret)
+            }
+        }
+        return res
+    }
+
     private suspend fun confirmCommand(command: String): Boolean = suspendCancellableCoroutine { cont ->
         val dialog = AlertDialog.Builder(this)
             .setTitle("Approve SSH command")
@@ -492,6 +549,10 @@ class MainActivity : AppCompatActivity() {
             setText(vault.githubPat)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val askpassCb = CheckBox(this).apply {
+            text = "SSH_ASKPASS prompt for sudo/auth"
+            isChecked = vault.askpassEnabled
+        }
         val confirmCb = CheckBox(this).apply {
             text = "Confirm agent steps"
             isChecked = vault.confirmSteps
@@ -505,7 +566,7 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(vault.maxSteps.toString())
         }
-        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, maxStepsEt, confirmCb, keepAliveCb).forEach { box.addView(it) }
+        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, maxStepsEt, askpassCb, confirmCb, keepAliveCb).forEach { box.addView(it) }
 
         val scroll = ScrollView(this).apply { addView(box) }
         AlertDialog.Builder(this)
@@ -523,6 +584,7 @@ class MainActivity : AppCompatActivity() {
                     vault.maxSteps = parsedSteps.coerceIn(1, 200)
                     stepsButton?.text = "Steps: ${vault.maxSteps}"
                 }
+                vault.askpassEnabled = askpassCb.isChecked
                 vault.confirmSteps = confirmCb.isChecked
                 vault.keepAlive = keepAliveCb.isChecked
                 renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
