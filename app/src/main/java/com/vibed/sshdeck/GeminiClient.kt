@@ -41,6 +41,18 @@ internal fun stripFences(text: String): String {
     }
     return t.trim()
 }
+internal fun isRiskyNetworkOrGitCommand(command: String): String? {
+    val low = command.lowercase()
+    val gitMut = Regex("""\bgit\s+(push|pull|fetch|clone)\b""").containsMatchIn(low)
+    if (gitMut) return "Git remote operation (push/pull/fetch/clone)"
+    val dl = Regex("""\b(curl|wget|aria2c|scp|rsync)\b""").containsMatchIn(low) &&
+        (low.contains("http://") || low.contains("https://") || low.contains("@"))
+    if (dl) return "External download/transfer"
+    val pkg = Regex("""\b(apt(-get)?|pip3?|npm|pnpm|yarn|cargo|brew)\s+(install|update|upgrade)\b""").containsMatchIn(low)
+    if (pkg) return "Package manager network action"
+    return null
+}
+
 private val COMMAND_SYSTEM = """
     You translate the user's request into ONE ready-to-run bash command, or a very short script, for a Raspberry Pi running Raspberry Pi OS (Debian, bash).
     Output ONLY the command text. No markdown code fences, no explanations, no commentary.
@@ -57,9 +69,10 @@ private val AGENT_SYSTEM = """
     - Prefer read-only inspection first. Never run destructive commands (rm -rf, mkfs, dd, shutdown, reboot, overwriting configuration) unless the goal explicitly requires it.
     - After each command you receive its exit code and output. Use them to decide the next step.
     - Non-zero exit codes, missing commands/tools (127), permission denied, or missing paths are NORMAL observations, NOT reasons to quit. Adapt and try fallbacks:
-      * Missing command/tool: check `command -v` / `which`, try equivalents (e.g. `ss` vs `netstat`, `ip` vs `ifconfig`, `rg`/`grep`, `python3`, `journalctl` vs `/var/log`), or inspect available binaries in `$PATH`.
+      * Missing command/tool: check `command -v` / `which`, try equivalents (e.g. `ss` vs `netstat`, `ip` vs `ifconfig`, `rg`/`grep`, `python3`, `journalctl` vs `/var/log`), or inspect available binaries in `PATH`.
       * Permission denied: check `id`, file ownership/permissions, read-only mounts, or retry with `sudo -n` / non-privileged alternatives instead of giving up.
       * Missing file/service: check parent dirs, alternate paths, or service managers before concluding.
+    - Network downloads & git remote mutations (`git push`, `git pull`, `git fetch`, `git clone`, `curl`/`wget` to external hosts, `pip`/`npm`/`apt` installs) REQUIRE explicit user approval via the normal command flow — never bypass or auto-skip them.
     - Only set "done": true after you have actually tried reasonable alternatives or confirmed the host genuinely cannot fulfill the goal; when doing so, clearly list what failed and what fallback was tried in "summary".
 """.trimIndent()
 
@@ -194,9 +207,16 @@ class GeminiClient(private val vault: CredentialVault) {
                 LogBus.system("Agent stopped.")
                 return "Stopped by user."
             }
-            if (!approve(command)) {
+            val riskReason = isRiskyNetworkOrGitCommand(command)
+            val approved = if (riskReason != null) {
+                LogBus.system("Guardrail: $riskReason requires explicit approval.")
+                approve("[GUARDRAIL: $riskReason]\n$command")
+            } else {
+                approve(command)
+            }
+            if (!approved) {
                 LogBus.system("Command skipped. Asking the agent for another approach.")
-                contents.put(turn("user", "The user declined to run that command. Propose a different approach, or finish."))
+                contents.put(turn("user", "The user declined to run that command (network download or git remote mutation). Propose a local/offline alternative, or finish."))
                 continue
             }
 
