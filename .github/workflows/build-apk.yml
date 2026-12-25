@@ -1,42 +1,41 @@
-name: Build Debug APK
+name: Build APK
 
 on:
-  push:
-    branches: [ "main" ]
   workflow_dispatch:
+  push:
+    branches: [ main ]
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/17.0.21-2/x64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-          check-latest: true
 
-      - name: Verify Java & Gradle
-        run: |
-          java -version
-          echo "JAVA_HOME=$JAVA_HOME"
-
-      - name: Setup Gradle
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      - name: Assemble Debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+      # android-actions/setup-android@v4 has no api-level / build-tools inputs: platform 34 and
+      # build-tools 34.0.0 are requested through its `packages` input (no manual sdkmanager step).
+      - name: Set up Android SDK (API 34, build-tools 34.0.0)
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
 
-      - name: Upload APK artifact
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace --no-daemon
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: ssh-deck-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 30
+          if-no-files-found: error

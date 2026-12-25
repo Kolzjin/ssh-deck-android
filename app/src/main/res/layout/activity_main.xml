@@ -1,56 +1,935 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/root"
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="#070A0E"
-    android:padding="12dp">
-
-    <TextView
-        android:id="@+id/header"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="SSH DECK  //  PI ZERO W"
-        android:textColor="#E2E8F0"
-        android:textSize="18sp"
-        android:textStyle="bold"
-        android:fontFamily="monospace"
-        android:paddingBottom="8dp" />
-
+    android:background="#070A0E">
     <LinearLayout
+        android:id="@+id/topBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal">
-
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="4dp">
         <TextView
-            android:id="@+id/status_chip"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:text="SSH DECK"
+            android:textSize="14sp"
+            android:textColor="#E2E8F0"
+            android:textStyle="bold"
+            android:fontFamily="monospace" />
+        <TextView
+            android:id="@+id/chipStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
             android:text="● DISCONNECTED"
+            android:textSize="11sp"
             android:textColor="#94A3B8"
-            android:padding="8dp"
-            android:fontFamily="monospace" />
-
-        <TextView
-            android:id="@+id/keepalive_chip"
+            android:fontFamily="monospace"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:paddingTop="3dp"
+            android:paddingBottom="3dp" />
+        <View
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/swKeepAlive"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="KEEP-ALIVE: OFF"
-            android:textColor="#38BDF8"
-            android:padding="8dp"
-            android:fontFamily="monospace" />
+            android:text="Keep-Alive"
+            android:textSize="11sp"
+            android:checked="true" />
+        <Button
+            android:id="@+id/btnConnect"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="Connect" />
     </LinearLayout>
-
     <LinearLayout
-        android:id="@+id/tabs"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal" />
-
+        android:orientation="horizontal"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp">
+        <Button
+            android:id="@+id/tabTerminal"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Terminal" />
+        <Button
+            android:id="@+id/tabFiles"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="4dp"
+            android:text="Files" />
+        <Button
+            android:id="@+id/tabSettings"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="4dp"
+            android:text="Settings" />
+    </LinearLayout>
     <FrameLayout
-        android:id="@+id/content"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_weight="1"
+        android:layout_marginTop="4dp">
+        <ScrollView
+            android:id="@+id/paneTerminal"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:scrollbars="vertical">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="8dp">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="CONSOLE"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.1" />
+                <ScrollView
+                    android:id="@+id/consoleScroll"
+                    android:layout_width="match_parent"
+                    android:layout_height="260dp"
+                    android:layout_marginTop="4dp"
+                    android:background="#0B1018"
+                    android:scrollbars="vertical">
+                    <TextView
+                        android:id="@+id/console"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:padding="8dp"
+                        android:textSize="12sp"
+                        android:textColor="#D6DEEB"
+                        android:fontFamily="monospace"
+                        android:lineSpacingExtra="2dp" />
+                </ScrollView>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <EditText
+                        android:id="@+id/etCommand"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginTop="4dp"
+                        android:hint="command…  (Run executes on the host)"
+                        android:inputType="text|textNoSuggestions"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:maxLines="1"
+                        android:imeOptions="actionSend" />
+                    <CheckBox
+                        android:id="@+id/cbTmux"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="tmux"
+                        android:textSize="12sp" />
+                    <Button
+                        android:id="@+id/btnRun"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Run" />
+                </LinearLayout>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <Button
+                        android:id="@+id/btnTmuxCapture"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="tmux pane" />
+                    <Button
+                        android:id="@+id/btnCopyConsole"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="Copy" />
+                    <Button
+                        android:id="@+id/btnClearConsole"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="Clear" />
+                </LinearLayout>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="AI COMMAND"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.1" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <EditText
+                        android:id="@+id/etAiPrompt"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginTop="4dp"
+                        android:hint="Describe what to do…"
+                        android:inputType="text|textNoSuggestions"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:maxLines="1" />
+                    <Button
+                        android:id="@+id/btnAiGenerate"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:text="AI ▸" />
+                </LinearLayout>
+                <EditText
+                    android:id="@+id/etAiResult"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="Generated bash (editable) — review before running"
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:minLines="3"
+                    android:gravity="top|start" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <Button
+                        android:id="@+id/btnAiRun"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Run this" />
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/swAutoExec"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Auto-exec"
+                        android:textSize="12sp" />
+                </LinearLayout>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="AGENT LOOP"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.1" />
+                <EditText
+                    android:id="@+id/etAgentGoal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:hint="Goal for the agent…"
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:minLines="2"
+                    android:gravity="top|start" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <EditText
+                        android:id="@+id/etMaxSteps"
+                        android:layout_width="64dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="0dp"
+                        android:hint="steps"
+                        android:inputType="number"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:maxLines="1" />
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/swConfirm"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="0dp"
+                        android:text="Confirm each step"
+                        android:textSize="12sp" />
+                </LinearLayout>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <Button
+                        android:id="@+id/btnAgentStart"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Start agent" />
+                    <Button
+                        android:id="@+id/btnAgentStop"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="Stop" />
+                </LinearLayout>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <TextView
+                        android:id="@+id/lblScratch"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="0dp"
+                        android:text="SCRATCHPAD"
+                        android:textSize="11sp"
+                        android:textColor="#64748B"
+                        android:fontFamily="monospace"
+                        android:layout_weight="1"
+                        android:textStyle="bold" />
+                    <Button
+                        android:id="@+id/btnToggleScratch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Show" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/scratchPanel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+                    <EditText
+                        android:id="@+id/etScratch"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="0dp"
+                        android:hint="Notes, drafts, scripts — saved automatically (encrypted)"
+                        android:inputType="textMultiLine|textNoSuggestions"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:minLines="6"
+                        android:gravity="top|start" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical">
+                        <Button
+                            android:id="@+id/btnScratchRun"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Run on host" />
+                        <Button
+                            android:id="@+id/btnScratchToLib"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="4dp"
+                            android:text="To library" />
+                        <Button
+                            android:id="@+id/btnScratchClear"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:layout_marginStart="4dp"
+                            android:text="Clear" />
+                    </LinearLayout>
+                </LinearLayout>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="SCRIPT LIBRARY"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.1" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <EditText
+                        android:id="@+id/etSnipName"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginTop="4dp"
+                        android:hint="Name for the current scratchpad"
+                        android:inputType="text|textNoSuggestions"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:maxLines="1" />
+                    <Button
+                        android:id="@+id/btnSnipSave"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:text="Save" />
+                </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/snipList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="vertical" />
+                <Button
+                    android:id="@+id/btnPasteRun"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Paste &amp; Run (clipboard)" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="GITHUB SKILLS"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.1" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <Button
+                        android:id="@+id/btnSkillsRefresh"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Refresh" />
+                    <Button
+                        android:id="@+id/btnSkillSave"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="Scratchpad → skill" />
+                </LinearLayout>
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/swUseSkills"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Add matching skills to AI prompts"
+                    android:textSize="12sp" />
+                <LinearLayout
+                    android:id="@+id/skillList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="vertical" />
+            </LinearLayout>
+        </ScrollView>
+        <ScrollView
+            android:id="@+id/paneFiles"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:scrollbars="vertical"
+            android:visibility="gone">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="8dp">
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <EditText
+                        android:id="@+id/etPath"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginTop="0dp"
+                        android:hint="/home/pi"
+                        android:inputType="text|textNoSuggestions"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:maxLines="1" />
+                    <Button
+                        android:id="@+id/btnPathGo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:text="Go" />
+                </LinearLayout>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <Button
+                        android:id="@+id/btnUp"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Up" />
+                    <Button
+                        android:id="@+id/btnRefreshDir"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="Refresh" />
+                    <Button
+                        android:id="@+id/btnNewFile"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="New file" />
+                    <Button
+                        android:id="@+id/btnNewDir"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="New dir" />
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/tvDir"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Not loaded. Connect, then tap Go."
+                    android:textSize="12sp"
+                    android:textColor="#64748B"
+                    android:fontFamily="monospace" />
+                <LinearLayout
+                    android:id="@+id/fileList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="vertical" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="EDITOR"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.1" />
+                <TextView
+                    android:id="@+id/tvOpenFile"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="No file open"
+                    android:textSize="12sp"
+                    android:textColor="#38BDF8"
+                    android:fontFamily="monospace" />
+                <EditText
+                    android:id="@+id/etFileContent"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="File content"
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:minLines="10"
+                    android:gravity="top|start" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <Button
+                        android:id="@+id/btnFileSave"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Save to host" />
+                    <Button
+                        android:id="@+id/btnFileDelete"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="Delete" />
+                    <Button
+                        android:id="@+id/btnFileClose"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="Close" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+        <ScrollView
+            android:id="@+id/paneSettings"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:scrollbars="vertical"
+            android:visibility="gone">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="8dp">
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="GEMINI"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.1" />
+                <EditText
+                    android:id="@+id/etGeminiKey"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="Gemini API key"
+                    android:inputType="textPassword"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:maxLines="1" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <Button
+                        android:id="@+id/btnGeminiValidate"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Validate" />
+                    <Button
+                        android:id="@+id/btnModelsRefresh"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="Refresh models" />
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/tvGeminiStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Not validated yet."
+                    android:textSize="12sp"
+                    android:textColor="#94A3B8"
+                    android:fontFamily="monospace" />
+                <TextView
+                    android:id="@+id/lblModel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Model"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:fontFamily="monospace" />
+                <Spinner
+                    android:id="@+id/spModel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="GITHUB (SKILLS)"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.1" />
+                <EditText
+                    android:id="@+id/etGithubPat"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="GitHub personal access token"
+                    android:inputType="textPassword"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:maxLines="1" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <Button
+                        android:id="@+id/btnGithubValidate"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Validate" />
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/tvGithubStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Not validated yet."
+                    android:textSize="12sp"
+                    android:textColor="#94A3B8"
+                    android:fontFamily="monospace" />
+                <EditText
+                    android:id="@+id/etSkillRepo"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="Skills repo  owner/repo"
+                    android:inputType="text|textNoSuggestions"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:maxLines="1" />
+                <EditText
+                    android:id="@+id/etSkillFolder"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="Skills folder (default: skills)"
+                    android:inputType="text|textNoSuggestions"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:maxLines="1" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="SSH TARGET"
+                    android:textSize="11sp"
+                    android:textColor="#64748B"
+                    android:textStyle="bold"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.1" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <EditText
+                        android:id="@+id/etHost"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginTop="0dp"
+                        android:hint="Host / IP"
+                        android:inputType="text|textNoSuggestions"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:maxLines="1" />
+                    <EditText
+                        android:id="@+id/etPort"
+                        android:layout_width="80dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="0dp"
+                        android:hint="Port"
+                        android:inputType="number"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:maxLines="1"
+                        android:layout_marginStart="4dp" />
+                </LinearLayout>
+                <EditText
+                    android:id="@+id/etUser"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="User"
+                    android:inputType="text|textNoSuggestions"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:maxLines="1" />
+                <RadioGroup
+                    android:id="@+id/rgAuth"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+                    <RadioButton
+                        android:id="@+id/rbPassword"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Password"
+                        android:textSize="12sp"
+                        android:checked="true" />
+                    <RadioButton
+                        android:id="@+id/rbKey"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Private key"
+                        android:textSize="12sp" />
+                </RadioGroup>
+                <EditText
+                    android:id="@+id/etPassword"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="Password"
+                    android:inputType="textPassword"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:maxLines="1" />
+                <EditText
+                    android:id="@+id/etPrivateKey"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="Private key (paste PEM / OpenSSH text)"
+                    android:inputType="textMultiLine|textNoSuggestions"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:minLines="4"
+                    android:gravity="top|start" />
+                <EditText
+                    android:id="@+id/etPassphrase"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:hint="Key passphrase (optional)"
+                    android:inputType="textPassword"
+                    android:textSize="13sp"
+                    android:fontFamily="monospace"
+                    android:importantForAutofill="no"
+                    android:maxLines="1" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <EditText
+                        android:id="@+id/etTmux"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginTop="0dp"
+                        android:hint="tmux session"
+                        android:inputType="text|textNoSuggestions"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:maxLines="1" />
+                    <EditText
+                        android:id="@+id/etHeartbeat"
+                        android:layout_width="96dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="0dp"
+                        android:hint="heartbeat s"
+                        android:inputType="number"
+                        android:textSize="13sp"
+                        android:fontFamily="monospace"
+                        android:importantForAutofill="no"
+                        android:maxLines="1"
+                        android:layout_marginStart="4dp" />
+                </LinearLayout>
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+                    <Button
+                        android:id="@+id/btnSaveSettings"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Save settings" />
+                    <Button
+                        android:id="@+id/btnForgetHostKey"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="4dp"
+                        android:text="Forget host key" />
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/tvSettingsInfo"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="Keep-Alive and the connection status are in the top bar. Secrets are encrypted with an Android Keystore key."
+                    android:textSize="12sp"
+                    android:textColor="#64748B"
+                    android:fontFamily="monospace" />
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
 </LinearLayout>
