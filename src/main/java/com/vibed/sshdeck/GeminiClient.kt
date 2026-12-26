@@ -33,14 +33,26 @@ internal fun stripFences(text: String): String {
             if (closeIdx >= 0) {
                 return t.substring(lineEnd + 1, closeIdx).trim()
             }
+            t = t.substring(lineEnd + 1).trim()
         }
-        t = t.substring(lineEnd + 1).trim()
     }
     if (t.endsWith("```")) {
         t = t.removeSuffix("```").trim()
     }
     return t.trim()
 }
+internal fun isRiskyNetworkOrGitCommand(command: String): String? {
+    val low = command.lowercase()
+    val gitMut = Regex("""\bgit\s+(push|pull|fetch|clone)\b""").containsMatchIn(low)
+    if (gitMut) return "Git remote operation (push/pull/fetch/clone)"
+    val dl = Regex("""\b(curl|wget|aria2c|scp|rsync)\b""").containsMatchIn(low) &&
+        (low.contains("http://") || low.contains("https://") || low.contains("@"))
+    if (dl) return "External download/transfer"
+    val pkg = Regex("""\b(apt(-get)?|pip3?|npm|pnpm|yarn|cargo|brew)\s+(install|update|upgrade)\b""").containsMatchIn(low)
+    if (pkg) return "Package manager network action"
+    return null
+}
+
 private val COMMAND_SYSTEM = """
     You translate the user's request into ONE ready-to-run bash command, or a very short script, for a Raspberry Pi running Raspberry Pi OS (Debian, bash).
     Output ONLY the command text. No markdown code fences, no explanations, no commentary.
@@ -49,21 +61,26 @@ private val COMMAND_SYSTEM = """
 """.trimIndent()
 
 private val AGENT_SYSTEM = """
-    You are an operations agent controlling a Raspberry Pi (Raspberry Pi OS / Debian, bash) over SSH. Work toward the user's goal in small steps.
+    You are an operations agent controlling a remote Linux/Unix host over SSH. Work toward the user's goal in small steps.
     Every reply MUST be a single JSON object and nothing else, with exactly these keys:
     {"thought": "short plan for this step", "command": "ONE non-interactive bash command, or an empty string when finished", "done": false, "summary": ""}
     Rules:
     - One command per step. Commands must be non-interactive (no editors, pagers or prompts; use -y or --no-pager where needed).
     - Prefer read-only inspection first. Never run destructive commands (rm -rf, mkfs, dd, shutdown, reboot, overwriting configuration) unless the goal explicitly requires it.
     - After each command you receive its exit code and output. Use them to decide the next step.
-    - When the goal is achieved, or cannot be achieved, set "done" to true, leave "command" empty and explain the outcome in "summary".
+    - Non-zero exit codes, missing commands/tools (127), permission denied, or missing paths are NORMAL observations, NOT reasons to quit. Adapt and try fallbacks:
+      * Missing command/tool: check `command -v` / `which`, try equivalents (e.g. `ss` vs `netstat`, `ip` vs `ifconfig`, `rg`/`grep`, `python3`, `journalctl` vs `/var/log`), or inspect available binaries in `PATH`.
+      * Permission denied: check `id`, file ownership/permissions, read-only mounts, or retry with `sudo -n` / non-privileged alternatives instead of giving up.
+      * Missing file/service: check parent dirs, alternate paths, or service managers before concluding.
+    - Network downloads & git remote mutations (`git push`, `git pull`, `git fetch`, `git clone`, `curl`/`wget` to external hosts, `pip`/`npm`/`apt` installs) REQUIRE explicit user approval via the normal command flow — never bypass or auto-skip them.
+    - Only set "done": true after you have actually tried reasonable alternatives or confirmed the host genuinely cannot fulfill the goal; when doing so, clearly list what failed and what fallback was tried in "summary".
 """.trimIndent()
 
 class GeminiClient(private val vault: CredentialVault) {
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-3.8-flash"
-        val FALLBACK_MODELS: List<String> = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+        const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
+        val FALLBACK_MODELS: List<String> = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
         private const val MAX_OBSERVATION_CHARS = 4000
         private const val MAX_RETRIES_PER_MODEL = 3
     }
@@ -85,8 +102,14 @@ class GeminiClient(private val vault: CredentialVault) {
     // ---------- natural language -> bash ----------
 
     /** One request, no side effects: returns the command text for the user to review or run. */
-    suspend fun commandFromText(request: String, skillContext: String): String {
+    suspend fun commandFromText(request: String, skillContext: String, sftpContext: String = "", hostContext: String = ""): String {
         var system = COMMAND_SYSTEM
+        if (hostContext.isNotBlank()) {
+            system += "\n\n[Target Host]\n" + hostContext.take(1000)
+        }
+        if (sftpContext.isNotBlank()) {
+            system += "\n\n[SFTP Snapshot]\n" + sftpContext.take(4000)
+        }
         if (skillContext.isNotBlank()) {
             system += "\n\nReference skills from the user's library (apply them when relevant):\n" + skillContext
         }
@@ -96,17 +119,198 @@ class GeminiClient(private val vault: CredentialVault) {
         return command
     }
 
+    // ---------- AI-assisted script / snippet / skill authoring ----------
+
+    suspend fun draftOrRefineArtifact(
+        kind: String, // "snippet", "script", or "skill"
+        name: String,
+        goal: String,
+        existingContent: String,
+        hostContext: String = "",
+        skillContext: String = ""
+    ): String {
+        val system = """
+            You are an expert Linux/DevOps assistant embedded inside SSH Deck.
+            The user wants to create or refine a reusable $kind named "${name.ifBlank { "untitled" }}".
+            Rules:
+            - Output ONLY the final $kind body (no markdown code fences around the whole reply, no chatter).
+            - For "script" or "snippet": write clean, safe, non-interactive bash/shell code with brief inline comments where helpful.
+            - For "skill": write a crisp, actionable Markdown playbook (title, when to use, step-by-step commands, gotchas/fallbacks) that an autonomous SSH agent can follow directly.
+            - Respect the target host context when provided.
+        """.trimIndent()
+        val prompt = buildString {
+            append("Goal / instruction: ").append(goal.ifBlank { "Improve and harden this $kind." }).append("\n")
+            if (hostContext.isNotBlank()) append("Target host: ").append(hostContext).append("\n")
+            if (skillContext.isNotBlank()) append("Related skills:\n").append(skillContext.take(2500)).append("\n")
+            if (existingContent.isNotBlank()) {
+                append("\nCurrent content:\n").append(existingContent)
+            }
+        }
+        val contents = JSONArray().put(turn("user", prompt))
+        val out = stripFences(generate(system, contents, false))
+        if (out.isBlank()) throw GeminiException("Gemini returned an empty $kind.")
+        return out
+    }
+
+    data class SkillProposal(val shouldCreate: Boolean, val filename: String, val content: String, val reason: String)
+
+    data class SkillPruneCandidate(
+        val filename: String,
+        val action: String, // "archive" | "merge" | "keep"
+        val reason: String
+    )
+
+    data class SkillCycleAudit(
+        val proposal: SkillProposal?,
+        val pruneCandidates: List<SkillPruneCandidate>
+    )
+
+    /**
+     * Called after an agent run finishes in >= threshold steps.
+     * Evaluates whether the completed workflow is reusable enough to save as a new Markdown skill.
+     */
+    suspend fun evaluateNewSkill(
+        goal: String,
+        stepsTaken: Int,
+        summary: String,
+        transcript: String,
+        existingSkillNames: List<String>,
+        hostContext: String = ""
+    ): SkillProposal {
+        val system = """
+            You review a completed multi-step SSH agent session and decide whether it warrants saving a reusable Markdown skill to GitHub.
+            Reply ONLY with a single JSON object:
+            {"shouldCreate": true, "filename": "short-kebab-case.md", "reason": "one sentence why", "content": "# Title\n..."}
+            Rules:
+            - Only set shouldCreate=true if the task required non-obvious steps, fallbacks, or a repeatable procedure not already covered by existing skills.
+            - Keep content concise, actionable, and host-agnostic where possible.
+            - If not worth saving, set shouldCreate=false and leave filename/content empty.
+        """.trimIndent()
+        val prompt = buildString {
+            append("Goal: ").append(goal).append("\n")
+            append("Steps taken: ").append(stepsTaken).append("\n")
+            append("Summary: ").append(summary).append("\n")
+            if (hostContext.isNotBlank()) append("Host: ").append(hostContext).append("\n")
+            if (existingSkillNames.isNotEmpty()) {
+                append("Existing skills: ").append(existingSkillNames.joinToString(", ")).append("\n")
+            }
+            append("\nSession trace (truncated):\n").append(transcript.takeLast(5000))
+        }
+        val contents = JSONArray().put(turn("user", prompt))
+        val reply = generate(system, contents, true)
+        val cleaned = stripFences(reply)
+        val obj = try {
+            JSONObject(cleaned)
+        } catch (_: Exception) {
+            val s = cleaned.indexOf('{')
+            val e = cleaned.lastIndexOf('}')
+            if (s >= 0 && e > s) JSONObject(cleaned.substring(s, e + 1)) else null
+        } ?: return SkillProposal(false, "", "", "Could not parse skill evaluation.")
+        return SkillProposal(
+            shouldCreate = obj.optBoolean("shouldCreate", false),
+            filename = obj.optString("filename", "").trim(),
+            content = obj.optString("content", "").trim(),
+            reason = obj.optString("reason", "").trim()
+        )
+    }
+
+
+    /**
+     * Unified post-task skill lifecycle audit:
+     * - Decides whether to create a new skill (deduplicated against existing/archived names)
+     * - Flags stale, broken, or redundant skills as archive/merge/keep candidates
+     */
+    suspend fun evaluateSkillCycle(
+        goal: String,
+        stepsTaken: Int,
+        summary: String,
+        transcript: String,
+        existingSkillNames: List<String>,
+        hostContext: String = ""
+    ): SkillCycleAudit {
+        val system = """
+            You manage the Markdown skill library for an SSH operations agent.
+            Review the completed multi-step session and return ONLY a single JSON object:
+            {
+              "proposal": {"shouldCreate": false, "filename": "", "reason": "", "content": ""},
+              "pruneCandidates": [
+                {"filename": "old-skill.md", "action": "archive", "reason": "one sentence why"}
+              ]
+            }
+            Rules:
+            - Only set proposal.shouldCreate=true if the workflow is genuinely reusable and NOT already covered by existing skills.
+            - Prefer merging/updating or archiving over creating near-duplicates.
+            - action must be one of "archive", "merge", or "keep". Only include skills in pruneCandidates if there is a clear reason (broken commands, superseded, or duplicate).
+            - Consider hostContext so host-specific skills aren't falsely flagged for archiving just because a different host lacked a tool.
+        """.trimIndent()
+        val prompt = buildString {
+            append("Goal: ").append(goal).append("\n")
+            append("Steps taken: ").append(stepsTaken).append("\n")
+            append("Summary: ").append(summary).append("\n")
+            if (hostContext.isNotBlank()) append("Host: ").append(hostContext).append("\n")
+            if (existingSkillNames.isNotEmpty()) {
+                append("Existing skills: ").append(existingSkillNames.joinToString(", ")).append("\n")
+            }
+            append("\nSession trace (truncated):\n").append(transcript.takeLast(5000))
+        }
+        val contents = JSONArray().put(turn("user", prompt))
+        val reply = generate(system, contents, true)
+        val cleaned = stripFences(reply)
+        val obj = try {
+            JSONObject(cleaned)
+        } catch (_: Exception) {
+            val s = cleaned.indexOf('{')
+            val e = cleaned.lastIndexOf('}')
+            if (s >= 0 && e > s) JSONObject(cleaned.substring(s, e + 1)) else null
+        } ?: return SkillCycleAudit(null, emptyList())
+
+        val propObj = obj.optJSONObject("proposal")
+        val proposal = if (propObj != null && propObj.optBoolean("shouldCreate", false)) {
+            SkillProposal(
+                shouldCreate = true,
+                filename = propObj.optString("filename", "").trim(),
+                content = propObj.optString("content", "").trim(),
+                reason = propObj.optString("reason", "").trim()
+            )
+        } else null
+
+        val prunes = mutableListOf<SkillPruneCandidate>()
+        val arr = obj.optJSONArray("pruneCandidates")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val fn = item.optString("filename", "").trim()
+                val act = item.optString("action", "keep").trim().lowercase()
+                val reason = item.optString("reason", "").trim()
+                if (fn.isNotBlank() && act in setOf("archive", "merge")) {
+                    prunes.add(SkillPruneCandidate(fn, act, reason))
+                }
+            }
+        }
+        return SkillCycleAudit(proposal, prunes)
+    }
+
     // ---------- bounded agent loop: plan -> exec -> observe -> next ----------
 
     suspend fun runAgent(
         goal: String,
         maxSteps: Int,
         skillContext: String,
+        sftpContext: String = "",
+        hostContext: String = "",
         handle: AgentHandle,
         approve: suspend (String) -> Boolean,
-        execute: suspend (String) -> ExecResult
+        execute: suspend (String) -> ExecResult,
+        onComplete: ((stepsTaken: Int, transcript: String) -> Unit)? = null,
+        skillLookup: (suspend (goal: String, recentTrace: String) -> String)? = null
     ): String {
         var system = AGENT_SYSTEM
+        if (hostContext.isNotBlank()) {
+            system += "\n\n[Target Host]\n" + hostContext.take(1000)
+        }
+        if (sftpContext.isNotBlank()) {
+            system += "\n\n[SFTP Snapshot]\n" + sftpContext.take(4000)
+        }
         if (skillContext.isNotBlank()) {
             system += "\n\nReference skills from the user's library (apply them when relevant):\n" + skillContext
         }
@@ -120,14 +324,67 @@ class GeminiClient(private val vault: CredentialVault) {
                 return "Stopped by user."
             }
             step++
+            if (step > 0 && step % 5 == 0 && skillLookup != null) {
+                val extraSkills = try {
+                    skillLookup(goal, contents.toString().takeLast(2000))
+                } catch (_: Exception) { "" }
+                if (extraSkills.isNotBlank()) {
+                    LogBus.system("Step $step: periodic skill check — consulting skills library for additional playbooks…")
+                    contents.put(
+                        turn(
+                            "user",
+                            "[Skill Check at step $step — still unresolved]\nRelevant skills found:\n$extraSkills\nUse these playbooks to adapt your next command."
+                        )
+                    )
+                }
+            }
             LogBus.agent("Step $step/$maxSteps: asking ${currentModel()}…")
-            val reply = generate(system, contents, true)
+            val reply = try {
+                generate(system, contents, true)
+            } catch (e: GeminiException) {
+                if (e.message?.contains("empty answer", ignoreCase = true) == true ||
+                    e.message?.contains("no answer", ignoreCase = true) == true
+                ) {
+                    LogBus.system("Empty model response on step $step; retrying with explicit JSON nudge…")
+                    contents.put(
+                        turn(
+                            "user",
+                            "Your previous reply was empty. Reply with a valid JSON object: {\"thought\": \"...\", \"command\": \"...\", \"done\": false, \"summary\": \"\"}."
+                        )
+                    )
+                    try {
+                        generate(system, contents, true)
+                    } catch (e2: GeminiException) {
+                        val fallback = "Agent received repeated empty responses after step ${step - 1}."
+                        LogBus.error("$fallback (${e2.message})")
+                        return fallback
+                    }
+                } else {
+                    throw e
+                }
+            }
             contents.put(turn("model", reply))
             val plan = parseStep(reply)
 
             if (plan.thought.isNotBlank()) LogBus.agent("Plan: ${plan.thought}")
-            if (plan.done || plan.command.isBlank()) {
+            if (plan.done) {
                 val summary = if (plan.summary.isBlank()) "Finished." else plan.summary
+                LogBus.ok("Agent finished: $summary")
+                onComplete?.invoke(step, contents.toString())
+                return summary
+            }
+            if (plan.command.isBlank()) {
+                if (step < maxSteps) {
+                    LogBus.system("Agent returned no command; asking for next action or summary…")
+                    contents.put(
+                        turn(
+                            "user",
+                            "No command was provided. Either provide one non-interactive bash command in \"command\" or set \"done\": true with a \"summary\"."
+                        )
+                    )
+                    continue
+                }
+                val summary = if (plan.summary.isBlank()) "Finished with no further commands." else plan.summary
                 LogBus.ok("Agent finished: $summary")
                 return summary
             }
@@ -138,9 +395,16 @@ class GeminiClient(private val vault: CredentialVault) {
                 LogBus.system("Agent stopped.")
                 return "Stopped by user."
             }
-            if (!approve(command)) {
+            val riskReason = isRiskyNetworkOrGitCommand(command)
+            val approved = if (riskReason != null) {
+                LogBus.system("Guardrail: $riskReason requires explicit approval.")
+                approve("[GUARDRAIL: $riskReason]\n$command")
+            } else {
+                approve(command)
+            }
+            if (!approved) {
                 LogBus.system("Command skipped. Asking the agent for another approach.")
-                contents.put(turn("user", "The user declined to run that command. Propose a different approach, or finish."))
+                contents.put(turn("user", "The user declined to run that command (network download or git remote mutation). Propose a local/offline alternative, or finish."))
                 continue
             }
 
@@ -151,12 +415,23 @@ class GeminiClient(private val vault: CredentialVault) {
             } else {
                 result.output
             }
-            contents.put(
-                turn(
-                    "user",
-                    "Command: $command\nExit code: $code\nOutput:\n$output\n\nContinue. Reply with the JSON object only."
-                )
-            )
+            val hint = when {
+                result.exitCode == 127 || output.contains("not found", ignoreCase = true) ->
+                    "Hint: command/tool missing. Probe alternatives (command -v, PATH, equivalent CLI, or python3) and continue."
+                output.contains("permission denied", ignoreCase = true) || output.contains("operation not permitted", ignoreCase = true) ->
+                    "Hint: permission denied. Inspect permissions/id, try a read-only/alternate path or sudo if appropriate, and continue."
+                result.exitCode != null && result.exitCode != 0 ->
+                    "Hint: non-zero exit ($code). Diagnose and try a fallback approach before finishing."
+                else -> ""
+            }
+            val obsText = buildString {
+                append("Command: ").append(command)
+                append("\nExit code: ").append(code)
+                append("\nOutput:\n").append(output)
+                if (hint.isNotEmpty()) append("\n").append(hint)
+                append("\n\nContinue. Reply with the JSON object only.")
+            }
+            contents.put(turn("user", obsText))
         }
         LogBus.system("Agent reached the step limit ($maxSteps).")
         return "Step limit reached."
