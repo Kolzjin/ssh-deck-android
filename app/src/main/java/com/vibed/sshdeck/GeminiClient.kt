@@ -119,6 +119,177 @@ class GeminiClient(private val vault: CredentialVault) {
         return command
     }
 
+    // ---------- AI-assisted script / snippet / skill authoring ----------
+
+    suspend fun draftOrRefineArtifact(
+        kind: String, // "snippet", "script", or "skill"
+        name: String,
+        goal: String,
+        existingContent: String,
+        hostContext: String = "",
+        skillContext: String = ""
+    ): String {
+        val system = """
+            You are an expert Linux/DevOps assistant embedded inside SSH Deck.
+            The user wants to create or refine a reusable $kind named "${name.ifBlank { "untitled" }}".
+            Rules:
+            - Output ONLY the final $kind body (no markdown code fences around the whole reply, no chatter).
+            - For "script" or "snippet": write clean, safe, non-interactive bash/shell code with brief inline comments where helpful.
+            - For "skill": write a crisp, actionable Markdown playbook (title, when to use, step-by-step commands, gotchas/fallbacks) that an autonomous SSH agent can follow directly.
+            - Respect the target host context when provided.
+        """.trimIndent()
+        val prompt = buildString {
+            append("Goal / instruction: ").append(goal.ifBlank { "Improve and harden this $kind." }).append("\n")
+            if (hostContext.isNotBlank()) append("Target host: ").append(hostContext).append("\n")
+            if (skillContext.isNotBlank()) append("Related skills:\n").append(skillContext.take(2500)).append("\n")
+            if (existingContent.isNotBlank()) {
+                append("\nCurrent content:\n").append(existingContent)
+            }
+        }
+        val contents = JSONArray().put(turn("user", prompt))
+        val out = stripFences(generate(system, contents, false))
+        if (out.isBlank()) throw GeminiException("Gemini returned an empty $kind.")
+        return out
+    }
+
+    data class SkillProposal(val shouldCreate: Boolean, val filename: String, val content: String, val reason: String)
+
+    data class SkillPruneCandidate(
+        val filename: String,
+        val action: String, // "archive" | "merge" | "keep"
+        val reason: String
+    )
+
+    data class SkillCycleAudit(
+        val proposal: SkillProposal?,
+        val pruneCandidates: List<SkillPruneCandidate>
+    )
+
+    /**
+     * Called after an agent run finishes in >= threshold steps.
+     * Evaluates whether the completed workflow is reusable enough to save as a new Markdown skill.
+     */
+    suspend fun evaluateNewSkill(
+        goal: String,
+        stepsTaken: Int,
+        summary: String,
+        transcript: String,
+        existingSkillNames: List<String>,
+        hostContext: String = ""
+    ): SkillProposal {
+        val system = """
+            You review a completed multi-step SSH agent session and decide whether it warrants saving a reusable Markdown skill to GitHub.
+            Reply ONLY with a single JSON object:
+            {"shouldCreate": true, "filename": "short-kebab-case.md", "reason": "one sentence why", "content": "# Title\n..."}
+            Rules:
+            - Only set shouldCreate=true if the task required non-obvious steps, fallbacks, or a repeatable procedure not already covered by existing skills.
+            - Keep content concise, actionable, and host-agnostic where possible.
+            - If not worth saving, set shouldCreate=false and leave filename/content empty.
+        """.trimIndent()
+        val prompt = buildString {
+            append("Goal: ").append(goal).append("\n")
+            append("Steps taken: ").append(stepsTaken).append("\n")
+            append("Summary: ").append(summary).append("\n")
+            if (hostContext.isNotBlank()) append("Host: ").append(hostContext).append("\n")
+            if (existingSkillNames.isNotEmpty()) {
+                append("Existing skills: ").append(existingSkillNames.joinToString(", ")).append("\n")
+            }
+            append("\nSession trace (truncated):\n").append(transcript.takeLast(5000))
+        }
+        val contents = JSONArray().put(turn("user", prompt))
+        val reply = generate(system, contents, true)
+        val cleaned = stripFences(reply)
+        val obj = try {
+            JSONObject(cleaned)
+        } catch (_: Exception) {
+            val s = cleaned.indexOf('{')
+            val e = cleaned.lastIndexOf('}')
+            if (s >= 0 && e > s) JSONObject(cleaned.substring(s, e + 1)) else null
+        } ?: return SkillProposal(false, "", "", "Could not parse skill evaluation.")
+        return SkillProposal(
+            shouldCreate = obj.optBoolean("shouldCreate", false),
+            filename = obj.optString("filename", "").trim(),
+            content = obj.optString("content", "").trim(),
+            reason = obj.optString("reason", "").trim()
+        )
+    }
+
+
+    /**
+     * Unified post-task skill lifecycle audit:
+     * - Decides whether to create a new skill (deduplicated against existing/archived names)
+     * - Flags stale, broken, or redundant skills as archive/merge/keep candidates
+     */
+    suspend fun evaluateSkillCycle(
+        goal: String,
+        stepsTaken: Int,
+        summary: String,
+        transcript: String,
+        existingSkillNames: List<String>,
+        hostContext: String = ""
+    ): SkillCycleAudit {
+        val system = """
+            You manage the Markdown skill library for an SSH operations agent.
+            Review the completed multi-step session and return ONLY a single JSON object:
+            {
+              "proposal": {"shouldCreate": false, "filename": "", "reason": "", "content": ""},
+              "pruneCandidates": [
+                {"filename": "old-skill.md", "action": "archive", "reason": "one sentence why"}
+              ]
+            }
+            Rules:
+            - Only set proposal.shouldCreate=true if the workflow is genuinely reusable and NOT already covered by existing skills.
+            - Prefer merging/updating or archiving over creating near-duplicates.
+            - action must be one of "archive", "merge", or "keep". Only include skills in pruneCandidates if there is a clear reason (broken commands, superseded, or duplicate).
+            - Consider hostContext so host-specific skills aren't falsely flagged for archiving just because a different host lacked a tool.
+        """.trimIndent()
+        val prompt = buildString {
+            append("Goal: ").append(goal).append("\n")
+            append("Steps taken: ").append(stepsTaken).append("\n")
+            append("Summary: ").append(summary).append("\n")
+            if (hostContext.isNotBlank()) append("Host: ").append(hostContext).append("\n")
+            if (existingSkillNames.isNotEmpty()) {
+                append("Existing skills: ").append(existingSkillNames.joinToString(", ")).append("\n")
+            }
+            append("\nSession trace (truncated):\n").append(transcript.takeLast(5000))
+        }
+        val contents = JSONArray().put(turn("user", prompt))
+        val reply = generate(system, contents, true)
+        val cleaned = stripFences(reply)
+        val obj = try {
+            JSONObject(cleaned)
+        } catch (_: Exception) {
+            val s = cleaned.indexOf('{')
+            val e = cleaned.lastIndexOf('}')
+            if (s >= 0 && e > s) JSONObject(cleaned.substring(s, e + 1)) else null
+        } ?: return SkillCycleAudit(null, emptyList())
+
+        val propObj = obj.optJSONObject("proposal")
+        val proposal = if (propObj != null && propObj.optBoolean("shouldCreate", false)) {
+            SkillProposal(
+                shouldCreate = true,
+                filename = propObj.optString("filename", "").trim(),
+                content = propObj.optString("content", "").trim(),
+                reason = propObj.optString("reason", "").trim()
+            )
+        } else null
+
+        val prunes = mutableListOf<SkillPruneCandidate>()
+        val arr = obj.optJSONArray("pruneCandidates")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val fn = item.optString("filename", "").trim()
+                val act = item.optString("action", "keep").trim().lowercase()
+                val reason = item.optString("reason", "").trim()
+                if (fn.isNotBlank() && act in setOf("archive", "merge")) {
+                    prunes.add(SkillPruneCandidate(fn, act, reason))
+                }
+            }
+        }
+        return SkillCycleAudit(proposal, prunes)
+    }
+
     // ---------- bounded agent loop: plan -> exec -> observe -> next ----------
 
     suspend fun runAgent(
@@ -129,7 +300,9 @@ class GeminiClient(private val vault: CredentialVault) {
         hostContext: String = "",
         handle: AgentHandle,
         approve: suspend (String) -> Boolean,
-        execute: suspend (String) -> ExecResult
+        execute: suspend (String) -> ExecResult,
+        onComplete: ((stepsTaken: Int, transcript: String) -> Unit)? = null,
+        skillLookup: (suspend (goal: String, recentTrace: String) -> String)? = null
     ): String {
         var system = AGENT_SYSTEM
         if (hostContext.isNotBlank()) {
@@ -151,6 +324,20 @@ class GeminiClient(private val vault: CredentialVault) {
                 return "Stopped by user."
             }
             step++
+            if (step > 0 && step % 5 == 0 && skillLookup != null) {
+                val extraSkills = try {
+                    skillLookup(goal, contents.toString().takeLast(2000))
+                } catch (_: Exception) { "" }
+                if (extraSkills.isNotBlank()) {
+                    LogBus.system("Step $step: periodic skill check — consulting skills library for additional playbooks…")
+                    contents.put(
+                        turn(
+                            "user",
+                            "[Skill Check at step $step — still unresolved]\nRelevant skills found:\n$extraSkills\nUse these playbooks to adapt your next command."
+                        )
+                    )
+                }
+            }
             LogBus.agent("Step $step/$maxSteps: asking ${currentModel()}…")
             val reply = try {
                 generate(system, contents, true)
@@ -183,6 +370,7 @@ class GeminiClient(private val vault: CredentialVault) {
             if (plan.done) {
                 val summary = if (plan.summary.isBlank()) "Finished." else plan.summary
                 LogBus.ok("Agent finished: $summary")
+                onComplete?.invoke(step, contents.toString())
                 return summary
             }
             if (plan.command.isBlank()) {

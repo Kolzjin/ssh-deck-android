@@ -49,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private enum class Tab(val label: String) {
         RUN("Run"),
         FILES("Files"),
+        LIBRARY("Library"),
         LOGS("Logs"),
         CONFIG("Config")
     }
@@ -71,8 +72,12 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var runTabView: View
     private lateinit var filesTabView: View
+    private lateinit var libraryTabView: View
     private lateinit var logsTabView: View
     private lateinit var configTabView: View
+    private lateinit var libraryListContainer: LinearLayout
+    private var editingGitHubSkill: Skill? = null
+    private var browsingRepoMode: Boolean = false
     private val tabButtons = HashMap<Tab, Button>()
     private val tabIndicators = HashMap<Tab, View>()
 
@@ -258,10 +263,12 @@ class MainActivity : AppCompatActivity() {
         }
         runTabView = buildRunTab()
         filesTabView = buildFilesTab()
+        libraryTabView = buildLibraryTab()
         logsTabView = buildLogsTab()
         configTabView = buildConfigTab()
         contentSlot.addView(runTabView)
         contentSlot.addView(filesTabView)
+        contentSlot.addView(libraryTabView)
         contentSlot.addView(logsTabView)
         contentSlot.addView(configTabView)
         root.addView(contentSlot)
@@ -339,6 +346,7 @@ class MainActivity : AppCompatActivity() {
         activeTab = tab
         runTabView.visibility = if (tab == Tab.RUN) View.VISIBLE else View.GONE
         filesTabView.visibility = if (tab == Tab.FILES) View.VISIBLE else View.GONE
+        libraryTabView.visibility = if (tab == Tab.LIBRARY) View.VISIBLE else View.GONE
         logsTabView.visibility = if (tab == Tab.LOGS) View.VISIBLE else View.GONE
         configTabView.visibility = if (tab == Tab.CONFIG) View.VISIBLE else View.GONE
 
@@ -349,8 +357,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (tab == Tab.FILES) {
-            val target = currentBrowsePath.ifBlank { defaultBrowserPath() }
-            loadFilesDirectory(target)
+            if (browsingRepoMode) {
+                loadGitHubRepoInFiles()
+            } else {
+                val target = currentBrowsePath.ifBlank { defaultBrowserPath() }
+                loadFilesDirectory(target)
+            }
+        } else if (tab == Tab.LIBRARY) {
+            refreshLibraryTab()
         } else if (tab == Tab.CONFIG) {
             refreshConfigSummary()
         } else if (tab == Tab.LOGS) {
@@ -480,6 +494,16 @@ class MainActivity : AppCompatActivity() {
             textSize = 11f
             setOnClickListener { runGitAction("status -sb") }
         }
+        val repoBtn = Button(this).apply {
+            text = "Repo"
+            isAllCaps = false
+            textSize = 11f
+            setOnClickListener {
+                browsingRepoMode = !browsingRepoMode
+                text = if (browsingRepoMode) "SFTP" else "Repo"
+                if (browsingRepoMode) loadGitHubRepoInFiles() else loadFilesDirectory(currentBrowsePath.ifBlank { defaultBrowserPath() })
+            }
+        }
         val gitPullBtn = Button(this).apply {
             text = "Git Pull"
             isAllCaps = false
@@ -487,6 +511,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { runGitAction("pull") }
         }
         pathHeader.addView(pathTitle)
+        pathHeader.addView(repoBtn)
         pathHeader.addView(gitStatusBtn)
         pathHeader.addView(gitPullBtn)
         pathCard.addView(pathHeader)
@@ -797,6 +822,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun saveCurrentRemoteFile() {
+        val ghSkill = editingGitHubSkill
+        if (ghSkill != null) {
+            val content = fileEditorView.text.toString()
+            lifecycleScope.launch {
+                try {
+                    val saved = withContext(Dispatchers.IO) { skillSync.create(ghSkill.name, content) }
+                    editingGitHubSkill = saved
+                    LogBus.ok("Pushed skill ${saved.path} to ${vault.skillRepo}")
+                    if (browsingRepoMode) loadGitHubRepoInFiles()
+                } catch (e: Exception) {
+                    LogBus.error("GitHub skill push failed: ${e.message}")
+                }
+            }
+            return
+        }
         val path = currentEditingPath
         val svc = service
         if (path == null || svc == null || svc.state.value != ConnectionState.CONNECTED) {
@@ -966,7 +1006,13 @@ class MainActivity : AppCompatActivity() {
                             hostContext = buildHostContext(),
                             handle = handle,
                             approve = { cmd -> if (vault.confirmSteps) confirmCommand(cmd) else true },
-                            execute = { cmd -> execCommandWithAskpass(svc, cmd) }
+                            execute = { cmd -> execCommandWithAskpass(svc, cmd) },
+                            onComplete = { steps, trace ->
+                                maybeProposeNewSkill(text, steps, "Completed in $steps steps", trace)
+                            },
+                            skillLookup = { goalText, recentTrace ->
+                                if (vault.useSkills) skillSync.consult("$goalText ${recentTrace.takeLast(300)}") else ""
+                            }
                         )
                         LogBus.ok("Summary: $summary")
                     } catch (e: Exception) {
@@ -1289,6 +1335,274 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+
+    private fun buildLibraryTab(): View {
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = cardDrawable()
+            setPadding(10, 10, 10, 10)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 10 }
+        }
+        val aiNewBtn = Button(this).apply {
+            text = "+ AI Script / Skill"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { showAiArtifactDialog("script", "", "") }
+        }
+        val snippetsBtn = Button(this).apply {
+            text = "Snippets"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { showSnippetsDialog() }
+        }
+        val skillsBtn = Button(this).apply {
+            text = "Skills Repo"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { showSkillsDialog() }
+        }
+        bar.addView(aiNewBtn)
+        bar.addView(snippetsBtn)
+        bar.addView(skillsBtn)
+        col.addView(bar)
+
+        libraryListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable()
+            setPadding(12, 12, 12, 12)
+        }
+        col.addView(libraryListContainer)
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun refreshLibraryTab() {
+        libraryListContainer.removeAllViews()
+        val snips = vault.loadSnippets()
+        libraryListContainer.addView(TextView(this).apply {
+            text = "Snippets & Scripts (${snips.size})"
+            setTextColor(fgColor)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, 0, 0, 6)
+        })
+        if (snips.isEmpty()) {
+            libraryListContainer.addView(TextView(this).apply {
+                text = "No snippets saved yet. Use + AI Script / Skill to generate one."
+                setTextColor(mutedColor)
+                textSize = 12f
+                setPadding(0, 0, 0, 12)
+            })
+        } else {
+            for (snip in snips) {
+                libraryListContainer.addView(makeFileRow("⚡", snip.name, "${snip.content.length} chars") {
+                    showAiArtifactDialog("snippet", snip.name, snip.content)
+                })
+            }
+        }
+    }
+
+    private fun loadGitHubRepoInFiles() {
+        breadcrumbBar.removeAllViews()
+        fileListContainer.removeAllViews()
+        if (!skillSync.isConfigured()) {
+            fileListContainer.addView(TextView(this).apply {
+                text = "Configure Skill Repo (owner/repo) in Settings to browse & push skills here."
+                setTextColor(mutedColor)
+                textSize = 12f
+                setPadding(8, 12, 8, 12)
+            })
+            return
+        }
+        breadcrumbBar.addView(TextView(this).apply {
+            text = "github:${vault.skillRepo}/${vault.skillFolder}"
+            setTextColor(accentColor)
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setPadding(6, 6, 6, 6)
+        })
+        lifecycleScope.launch {
+            try {
+                val skills = withContext(Dispatchers.IO) { skillSync.list(force = true) }
+                fileListContainer.removeAllViews()
+                fileListContainer.addView(makeFileRow("➕", "New skill.md", "push") {
+                    showAiArtifactDialog("skill", "new-skill.md", "")
+                })
+                for (sk in skills) {
+                    fileListContainer.addView(makeFileRow("📘", sk.name, "repo") {
+                        lifecycleScope.launch {
+                            try {
+                                val body = withContext(Dispatchers.IO) { skillSync.read(sk) }
+                                editingGitHubSkill = sk
+                                currentEditingPath = sk.path
+                                fileEditorTitle.text = "github:${sk.path}"
+                                fileEditorView.setText(body)
+                            } catch (e: Exception) {
+                                LogBus.error("Skill read failed: ${e.message}")
+                            }
+                        }
+                    })
+                }
+            } catch (e: Exception) {
+                LogBus.error("Repo list failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun showAiArtifactDialog(defaultKind: String, initialName: String, initialContent: String) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 12)
+        }
+        val kindEt = EditText(this).apply { hint = "Type: snippet, script, or skill"; setText(defaultKind) }
+        val nameEt = EditText(this).apply { hint = "Name (e.g. disk-check.sh or docker-logs.md)"; setText(initialName) }
+        val goalEt = EditText(this).apply { hint = "What should the AI write or improve?" }
+        val bodyEt = EditText(this).apply {
+            hint = "Content (AI will generate or refine this)"
+            setText(initialContent)
+            typeface = Typeface.MONOSPACE
+            minLines = 6
+        }
+        listOf(kindEt, nameEt, goalEt, bodyEt).forEach { box.addView(it) }
+
+        AlertDialog.Builder(this)
+            .setTitle("AI-Assisted Builder")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNeutralButton("AI Draft") { _, _ ->
+                val kind = kindEt.text.toString().trim().lowercase().ifEmpty { "script" }
+                val n = nameEt.text.toString().trim().ifEmpty { "untitled" }
+                val g = goalEt.text.toString().trim()
+                val cur = bodyEt.text.toString()
+                lifecycleScope.launch {
+                    try {
+                        val draft = withContext(Dispatchers.IO) {
+                            val skillCtx = if (vault.useSkills) skillSync.consult(g.ifBlank { n }) else ""
+                            gemini.draftOrRefineArtifact(kind, n, g, cur, buildHostContext(), skillCtx)
+                        }
+                        showAiArtifactDialog(kind, n, draft)
+                    } catch (e: Exception) {
+                        LogBus.error("AI Draft failed: ${e.message}")
+                    }
+                }
+            }
+            .setPositiveButton("Save / Push") { _, _ ->
+                val kind = kindEt.text.toString().trim().lowercase().ifEmpty { "script" }
+                val n = nameEt.text.toString().trim().ifEmpty { "untitled" }
+                val content = bodyEt.text.toString()
+                if (kind == "skill") {
+                    if (!skillSync.isConfigured()) {
+                        LogBus.error("Set Skill Repo in Settings to push skills.")
+                        return@setPositiveButton
+                    }
+                    lifecycleScope.launch {
+                        try {
+                            val created = withContext(Dispatchers.IO) { skillSync.create(n, content) }
+                            LogBus.ok("Pushed skill ${created.path} to GitHub.")
+                        } catch (e: Exception) {
+                            LogBus.error("Skill push failed: ${e.message}")
+                        }
+                    }
+                } else {
+                    val items = vault.loadSnippets().toMutableList()
+                    val idx = items.indexOfFirst { it.name == n }
+                    if (idx >= 0) items[idx] = Snippet(n, content) else items.add(Snippet(n, content))
+                    vault.saveSnippets(items)
+                    LogBus.ok("Saved $kind '$n' to Library.")
+                    if (activeTab == Tab.LIBRARY) refreshLibraryTab()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun normalizeSkillStem(name: String): String =
+        name.lowercase()
+            .removeSuffix(".md")
+            .removeSuffix(".txt")
+            .replace(Regex("[-_]+(v\d+|fix|new|old|copy|draft|temp)$"), "")
+            .replace(Regex("[^a-z0-9]+"), "")
+
+    private fun maybeProposeNewSkill(goal: String, stepsTaken: Int, summary: String, transcript: String) {
+        if (stepsTaken < 8 || !skillSync.isConfigured() || vault.githubPat.isBlank()) return
+        lifecycleScope.launch {
+            try {
+                val existingSkills = withContext(Dispatchers.IO) {
+                    try { skillSync.list(force = true) } catch (_: Exception) { emptyList() }
+                }
+                val existingNames = existingSkills.map { it.name }
+                val existingStems = existingNames.map { normalizeSkillStem(it) }.toSet()
+                val audit = withContext(Dispatchers.IO) {
+                    gemini.evaluateSkillCycle(goal, stepsTaken, summary, transcript, existingNames, buildHostContext())
+                }
+
+                // Implicit write/update in dedicated skills repo
+                val prop = audit.proposal
+                if (prop != null && prop.filename.isNotBlank() && prop.content.isNotBlank()) {
+                    val stem = normalizeSkillStem(prop.filename)
+                    val targetName = if (existingNames.any { it.equals(prop.filename, ignoreCase = true) }) {
+                        prop.filename
+                    } else if (stem in existingStems) {
+                        existingSkills.firstOrNull { normalizeSkillStem(it.name) == stem }?.name ?: prop.filename
+                    } else {
+                        prop.filename
+                    }
+                    try {
+                        val saved = withContext(Dispatchers.IO) { skillSync.create(targetName, prop.content) }
+                        LogBus.ok("Auto-synced skill ${saved.path} (${prop.reason})")
+                    } catch (e: Exception) {
+                        LogBus.error("Auto skill sync failed: ${e.message}")
+                    }
+                }
+
+                // Implicit prune/archive+delete in dedicated skills repo
+                for (cand in audit.pruneCandidates) {
+                    val sk = existingSkills.firstOrNull { it.name.equals(cand.filename, ignoreCase = true) } ?: continue
+                    when (cand.action) {
+                        "archive" -> {
+                            try {
+                                val body = withContext(Dispatchers.IO) { skillSync.read(sk) }
+                                val archived = withContext(Dispatchers.IO) {
+                                    skillSync.archiveAndDelete(sk, body)
+                                }
+                                LogBus.ok("Auto-pruned ${sk.name} -> ${archived.path} (${cand.reason})")
+                            } catch (e: Exception) {
+                                LogBus.error("Auto-prune failed for ${sk.name}: ${e.message}")
+                            }
+                        }
+                        "merge" -> {
+                            try {
+                                val currentBody = withContext(Dispatchers.IO) { skillSync.read(sk) }
+                                val merged = withContext(Dispatchers.IO) {
+                                    gemini.draftOrRefineArtifact(
+                                        "skill",
+                                        sk.name,
+                                        "Merge improvements from this run: $summary. Reason: ${cand.reason}",
+                                        currentBody,
+                                        buildHostContext(),
+                                        transcript.takeLast(2000)
+                                    )
+                                }
+                                val saved = withContext(Dispatchers.IO) { skillSync.create(sk.name, merged) }
+                                LogBus.ok("Auto-merged skill ${saved.path} (${cand.reason})")
+                            } catch (e: Exception) {
+                                LogBus.error("Auto-merge failed for ${sk.name}: ${e.message}")
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                LogBus.system("Skill cycle audit skipped: ${e.message}")
+            }
+        }
+    }
 
     private fun showSnippetsDialog() {
         val items = vault.loadSnippets().toMutableList()

@@ -114,6 +114,26 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         return Skill(file, path, newSha)
     }
 
+    /** Deletes a skill file from the dedicated skills repo using its blob SHA. */
+    suspend fun delete(skill: Skill) {
+        if (!isConfigured()) throw IOException("Set the skill repo as owner/repo in Settings.")
+        if (vault.githubPat.isBlank()) throw IOException("A GitHub token with contents:write is needed to delete skills.")
+        val body = JSONObject()
+        body.put("message", "Prune skill ${skill.name} from SSH Deck")
+        body.put("sha", skill.sha)
+        val res = Http.call("DELETE", contentsUrl(skill.path), headers(false), body.toString())
+        if (!res.ok) throw IOException("GitHub refused delete (HTTP ${res.code}): ${Http.errorText(res.body)}")
+        contentCache.remove(skill.sha)
+        listFetchedAt = 0L
+    }
+
+    /** Moves a skill into <folder>/archive/<name> and deletes the original so consult() no longer matches it. */
+    suspend fun archiveAndDelete(skill: Skill, content: String): Skill {
+        val archived = create("archive/${skill.name}", content)
+        delete(skill)
+        return archived
+    }
+
     /** Returns the text of the best-matching skills (or an empty string) to append to a prompt. */
     suspend fun consult(prompt: String, maxSkills: Int = 3, maxChars: Int = 6000): String {
         if (!isConfigured()) return ""
@@ -158,8 +178,11 @@ class GitHubSkillSync(private val vault: CredentialVault) {
     }
 
     private fun safeFileName(name: String): String {
-        var base = name.trim().replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.')
-        if (base.isEmpty()) base = "skill"
-        return if (base.endsWith(".md") || base.endsWith(".txt")) base else "$base.md"
+        val parts = name.trim().split("/").filter { it.isNotEmpty() }
+        val sanitized = parts.map { part ->
+            part.replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.')
+        }.filter { it.isNotEmpty() }
+        val joined = if (sanitized.isEmpty()) "skill" else sanitized.joinToString("/")
+        return if (joined.endsWith(".md") || joined.endsWith(".txt")) joined else "$joined.md"
     }
 }
