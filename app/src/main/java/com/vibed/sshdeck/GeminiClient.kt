@@ -20,7 +20,20 @@ class AgentHandle {
     }
 }
 
-data class AgentStep(val thought: String, val command: String, val done: Boolean, val summary: String)
+data class KnowledgeAction(
+    val type: String, // "save_skill" | "save_library" | "push_host_to_git" | "pull_git_to_host"
+    val name: String,
+    val remotePath: String = "",
+    val content: String = ""
+)
+
+data class AgentStep(
+    val thought: String,
+    val command: String,
+    val done: Boolean,
+    val summary: String,
+    val kbAction: KnowledgeAction? = null
+)
 
 /** Removes accidental markdown fences from a model answer. A fenced block wins over surrounding chatter. */
 internal fun stripFences(text: String): String {
@@ -41,10 +54,18 @@ internal fun stripFences(text: String): String {
     }
     return t.trim()
 }
-internal fun isRiskyNetworkOrGitCommand(command: String): String? {
+internal fun isRiskyNetworkOrGitCommand(command: String, allowedRepo: String = ""): String? {
     val low = command.lowercase()
+    val repoSlug = allowedRepo.trim().trim('/').lowercase()
     val gitMut = Regex("""\bgit\s+(push|pull|fetch|clone)\b""").containsMatchIn(low)
-    if (gitMut) return "Git remote operation (push/pull/fetch/clone)"
+    if (gitMut) {
+        val matchesSelectedRepo = repoSlug.isNotEmpty() && (
+            low.contains("github.com/$repoSlug") ||
+            low.contains("github.com:$repoSlug") ||
+            low.contains("origin")
+        )
+        if (!matchesSelectedRepo) return "Git remote operation (push/pull/fetch/clone)"
+    }
     val dl = Regex("""\b(curl|wget|aria2c|scp|rsync)\b""").containsMatchIn(low) &&
         (low.contains("http://") || low.contains("https://") || low.contains("@"))
     if (dl) return "External download/transfer"
@@ -62,8 +83,13 @@ private val COMMAND_SYSTEM = """
 
 private val AGENT_SYSTEM = """
     You are an operations agent controlling a remote Linux/Unix host over SSH. Work toward the user's goal in small steps.
-    Every reply MUST be a single JSON object and nothing else, with exactly these keys:
-    {"thought": "short plan for this step", "command": "ONE non-interactive bash command, or an empty string when finished", "done": false, "summary": ""}
+    Every reply MUST be a single JSON object and nothing else, with these keys:
+    {"thought": "short plan for this step", "command": "ONE non-interactive bash command, or empty if doing a kb_action or done", "done": false, "summary": "", "kb_action": null}
+    Optional "kb_action" lets you maintain the Git knowledge base (skills/, library/, env/) directly:
+    - Save/update a skill: {"type": "save_skill", "name": "kebab-name.md", "content": "..."}
+    - Save/update a script or snippet: {"type": "save_library", "name": "script.sh", "content": "..."}
+    - Push a remote host file into Git library: {"type": "push_host_to_git", "name": "script.sh", "remote_path": "/opt/app/script.sh"}
+    - Deploy a Git library script/skill onto the host: {"type": "pull_git_to_host", "name": "script.sh", "remote_path": "/opt/app/script.sh"}
     Rules:
     - One command per step. Commands must be non-interactive (no editors, pagers or prompts; use -y or --no-pager where needed).
     - Prefer read-only inspection first. Never run destructive commands (rm -rf, mkfs, dd, shutdown, reboot, overwriting configuration) unless the goal explicitly requires it.
@@ -302,7 +328,8 @@ class GeminiClient(private val vault: CredentialVault) {
         approve: suspend (String) -> Boolean,
         execute: suspend (String) -> ExecResult,
         onComplete: ((stepsTaken: Int, transcript: String) -> Unit)? = null,
-        skillLookup: (suspend (goal: String, recentTrace: String) -> String)? = null
+        skillLookup: (suspend (goal: String, recentTrace: String) -> String)? = null,
+        onKnowledgeAction: (suspend (KnowledgeAction) -> String)? = null
     ): String {
         var system = AGENT_SYSTEM
         if (hostContext.isNotBlank()) {
@@ -373,13 +400,27 @@ class GeminiClient(private val vault: CredentialVault) {
                 onComplete?.invoke(step, contents.toString())
                 return summary
             }
+            if (plan.kbAction != null && onKnowledgeAction != null) {
+                LogBus.agent("KB action: ${plan.kbAction.type} -> ${plan.kbAction.name}")
+                val kbResult = try {
+                    onKnowledgeAction(plan.kbAction)
+                } catch (e: Exception) {
+                    "KB action failed: ${e.message}"
+                }
+                LogBus.system(kbResult)
+                contents.put(turn("user", "Knowledge base action result:
+$kbResult
+
+Continue. Reply with the JSON object only."))
+                continue
+            }
             if (plan.command.isBlank()) {
                 if (step < maxSteps) {
                     LogBus.system("Agent returned no command; asking for next action or summary…")
                     contents.put(
                         turn(
                             "user",
-                            "No command was provided. Either provide one non-interactive bash command in \"command\" or set \"done\": true with a \"summary\"."
+                            "No command was provided. Either provide one non-interactive bash command in \"command\", a \"kb_action\", or set \"done\": true with a \"summary\"."
                         )
                     )
                     continue
@@ -395,7 +436,7 @@ class GeminiClient(private val vault: CredentialVault) {
                 LogBus.system("Agent stopped.")
                 return "Stopped by user."
             }
-            val riskReason = isRiskyNetworkOrGitCommand(command)
+            val riskReason = isRiskyNetworkOrGitCommand(command, vault.skillRepo)
             val approved = if (riskReason != null) {
                 LogBus.system("Guardrail: $riskReason requires explicit approval.")
                 approve("[GUARDRAIL: $riskReason]\n$command")
@@ -468,11 +509,25 @@ class GeminiClient(private val vault: CredentialVault) {
         }
         val rawCommand = obj.opt("command")
         val command = if (rawCommand is String) rawCommand.trim() else ""
+        val kbObj = obj.optJSONObject("kb_action")
+        val kbAction = if (kbObj != null) {
+            val t = kbObj.optString("type", "").trim()
+            val n = kbObj.optString("name", "").trim()
+            if (t.isNotEmpty() && n.isNotEmpty()) {
+                KnowledgeAction(
+                    type = t,
+                    name = n,
+                    remotePath = kbObj.optString("remote_path", "").trim(),
+                    content = kbObj.optString("content", "")
+                )
+            } else null
+        } else null
         return AgentStep(
             obj.optString("thought", ""),
             command,
             obj.optBoolean("done", false),
-            obj.optString("summary", "")
+            obj.optString("summary", ""),
+            kbAction
         )
     }
 

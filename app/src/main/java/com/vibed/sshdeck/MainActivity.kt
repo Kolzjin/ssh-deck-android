@@ -880,7 +880,7 @@ class MainActivity : AppCompatActivity() {
         val cmd = "git -C ${shellQuote(dir)} $subcmd"
         LogBus.user(cmd)
         lifecycleScope.launch {
-            val res = execCommandWithAskpass(svc, cmd)
+            val res = if (vault.githubPat.isNotBlank()) svc.execGitWithToken(cmd) else execCommandWithAskpass(svc, cmd)
             if (res.output.isNotBlank()) {
                 if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
             }
@@ -1014,7 +1014,15 @@ class MainActivity : AppCompatActivity() {
                 agentHandle = handle
                 agentJob = lifecycleScope.launch {
                     try {
-                        val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
+                        val hostSlug = vault.sshHost.ifBlank { "host" }
+                        val skillCtx = withContext(Dispatchers.IO) {
+                            if (!vault.useSkills) "" else {
+                                val matchedSkills = skillSync.consult(text)
+                                val matchedLib = skillSync.consultLibrary(text)
+                                val index = skillSync.buildKnowledgeIndex(hostSlug)
+                                listOf(index, matchedSkills, matchedLib).filter { it.isNotBlank() }.joinToString("\n\n")
+                            }
+                        }
                         val sftpCtx = withContext(Dispatchers.IO) { buildSftpContext(svc, text) }
                         val summary = gemini.runAgent(
                             goal = text,
@@ -1029,7 +1037,48 @@ class MainActivity : AppCompatActivity() {
                                 maybeProposeNewSkill(text, steps, "Completed in $steps steps", trace)
                             },
                             skillLookup = { goalText, recentTrace ->
-                                if (vault.useSkills) skillSync.consult("$goalText ${recentTrace.takeLast(300)}") else ""
+                                if (!vault.useSkills) "" else {
+                                    val q = "$goalText ${recentTrace.takeLast(300)}"
+                                    (skillSync.consult(q) + "\n" + skillSync.consultLibrary(q)).trim()
+                                }
+                            },
+                            onKnowledgeAction = { action ->
+                                withContext(Dispatchers.IO) {
+                                    when (action.type) {
+                                        "save_skill" -> {
+                                            val saved = skillSync.writeAreaItem(GitHubSkillSync.RepoArea.SKILLS, action.name, action.content, ".md")
+                                            "Saved skill to ${saved.path}"
+                                        }
+                                        "save_library" -> {
+                                            val ext = if (action.name.endsWith(".sh")) ".sh" else ".txt"
+                                            val saved = skillSync.writeAreaItem(GitHubSkillSync.RepoArea.LIBRARY, action.name, action.content, ext)
+                                            "Saved library item to ${saved.path}"
+                                        }
+                                        "push_host_to_git" -> {
+                                            val rp = action.remotePath.ifBlank { "/home/${vault.sshUser}/${action.name}" }
+                                            val body = svc.readFile(rp)
+                                            if (body.startsWith("Not connected.") || body.startsWith("File too large")) {
+                                                "Could not read host file $rp: $body"
+                                            } else {
+                                                val ext = if (action.name.endsWith(".sh")) ".sh" else ".txt"
+                                                val saved = skillSync.writeAreaItem(GitHubSkillSync.RepoArea.LIBRARY, action.name, body, ext)
+                                                "Pushed host file $rp -> ${saved.path}"
+                                            }
+                                        }
+                                        "pull_git_to_host" -> {
+                                            val rp = action.remotePath.ifBlank { "/home/${vault.sshUser}/${action.name}" }
+                                            val body = skillSync.readAreaItem(GitHubSkillSync.RepoArea.LIBRARY, action.name)
+                                                .ifBlank { skillSync.readAreaItem(GitHubSkillSync.RepoArea.SKILLS, action.name) }
+                                            if (body.isBlank()) {
+                                                "Git item ${action.name} not found."
+                                            } else {
+                                                val ok = svc.writeFile(rp, body, executable = rp.endsWith(".sh"))
+                                                if (ok) "Deployed ${action.name} to host:$rp" else "Failed to write host:$rp"
+                                            }
+                                        }
+                                        else -> "Unknown kb_action: ${action.type}"
+                                    }
+                                }
                             }
                         )
                         LogBus.ok("Summary: $summary")
@@ -1537,8 +1586,11 @@ class MainActivity : AppCompatActivity() {
             }
             lifecycleScope.launch {
                 try {
-                    val created = withContext(Dispatchers.IO) { skillSync.create(name, content) }
-                    LogBus.ok("Pushed skill ${created.path} to GitHub.")
+                    val created = withContext(Dispatchers.IO) {
+                        skillSync.writeAreaItem(GitHubSkillSync.RepoArea.SKILLS, name, content, ".md")
+                    }
+                    LogBus.ok("Pushed skill to ${created.path}")
+                    if (activeTab == Tab.LIBRARY) refreshLibraryTab()
                 } catch (e: Exception) {
                     LogBus.error("Skill push failed: ${e.message}")
                 }
@@ -1546,14 +1598,18 @@ class MainActivity : AppCompatActivity() {
         } else {
             val items = vault.loadSnippets().toMutableList()
             val idx = items.indexOfFirst { it.name == name }
-            if (idx >= 0) items[idx] = Snippet(name, content) else items.add(Snippet(name, content))
+            if (idx >= 0) items[idx] = Snippet("$kind:$name", content) else items.add(Snippet("$kind:$name", content))
             vault.saveSnippets(items)
             LogBus.ok("Saved $kind '$name' locally.")
             if (skillSync.isConfigured() && vault.githubPat.isNotBlank()) {
                 lifecycleScope.launch {
                     try {
-                        val synced = withContext(Dispatchers.IO) { skillSync.writeLibraryItem(name, content) }
-                        LogBus.ok("Synced library item to ${synced.path}")
+                        val ext = if (kind == "script") ".sh" else ".txt"
+                        val synced = withContext(Dispatchers.IO) {
+                            skillSync.writeAreaItem(GitHubSkillSync.RepoArea.LIBRARY, name, content, ext)
+                        }
+                        LogBus.ok("Synced $kind to ${synced.path}")
+                        if (activeTab == Tab.LIBRARY) refreshLibraryTab()
                     } catch (e: Exception) {
                         LogBus.error("Library git sync failed: ${e.message}")
                     }
@@ -1581,10 +1637,49 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, 0, 0, 12)
             })
         } else {
-            for (snip in snips) {
-                libraryListContainer.addView(makeFileRow("⚡", snip.name, "${snip.content.length} chars") {
-                    showAiArtifactDialog("snippet", snip.name, snip.content)
-                })
+            for ((i, snip) in snips.withIndex()) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(6, 8, 6, 8)
+                }
+                val tv = TextView(this).apply {
+                    text = "⚡  ${snip.name} (${snip.content.length} chars)"
+                    setTextColor(fgColor)
+                    textSize = 12f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener {
+                        val kind = if (snip.name.startsWith("script:")) "script" else "snippet"
+                        showAiArtifactDialog(kind, snip.name.removePrefix("script:").removePrefix("snippet:"), snip.content)
+                    }
+                }
+                val delBtn = Button(this).apply {
+                    text = "Delete"
+                    isAllCaps = false
+                    textSize = 11f
+                    setOnClickListener {
+                        val updated = vault.loadSnippets().toMutableList()
+                        if (i in updated.indices) updated.removeAt(i)
+                        vault.saveSnippets(updated)
+                        if (skillSync.isConfigured() && vault.githubPat.isNotBlank()) {
+                            val cleanName = snip.name.removePrefix("script:").removePrefix("snippet:")
+                            lifecycleScope.launch {
+                                try {
+                                    val libEntries = withContext(Dispatchers.IO) { skillSync.listArea(GitHubSkillSync.RepoArea.LIBRARY) }
+                                    val match = libEntries.firstOrNull { it.name.startsWith(cleanName) }
+                                    if (match != null) {
+                                        withContext(Dispatchers.IO) { skillSync.deletePath(match.path, match.sha) }
+                                        LogBus.ok("Deleted ${match.path} from GitHub.")
+                                    }
+                                } catch (_: Exception) { }
+                            }
+                        }
+                        refreshLibraryTab()
+                    }
+                }
+                row.addView(tv)
+                row.addView(delBtn)
+                libraryListContainer.addView(row)
             }
         }
         if (skillSync.isConfigured()) {
@@ -1616,51 +1711,127 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadGitHubRepoInFiles() {
+    private var currentRepoPath: String = ""
+
+    private fun renderRepoBreadcrumbs(path: String) {
+        breadcrumbBar.removeAllViews()
+        val rootBtn = Button(this).apply {
+            text = "${vault.skillRepo}/"
+            isAllCaps = false
+            textSize = 11f
+            setOnClickListener { loadGitHubRepoInFiles("") }
+        }
+        breadcrumbBar.addView(rootBtn)
+        val parts = path.split("/").filter { it.isNotEmpty() }
+        var acc = ""
+        for (part in parts) {
+            acc = if (acc.isEmpty()) part else "$acc/$part"
+            val target = acc
+            val chip = Button(this).apply {
+                text = part
+                isAllCaps = false
+                textSize = 11f
+                setOnClickListener { loadGitHubRepoInFiles(target) }
+            }
+            breadcrumbBar.addView(chip)
+        }
+    }
+
+    private fun loadGitHubRepoInFiles(repoPath: String = currentRepoPath) {
+        currentRepoPath = repoPath.trim('/')
         breadcrumbBar.removeAllViews()
         fileListContainer.removeAllViews()
         if (!skillSync.isConfigured()) {
             fileListContainer.addView(TextView(this).apply {
-                text = "Configure Skill Repo (owner/repo) in Settings to browse & push skills here."
+                text = "Configure Skill Repo (owner/repo) in Settings to browse & push here."
                 setTextColor(mutedColor)
                 textSize = 12f
                 setPadding(8, 12, 8, 12)
             })
             return
         }
-        breadcrumbBar.addView(TextView(this).apply {
-            text = "github:${vault.skillRepo}/${vault.skillFolder}"
-            setTextColor(accentColor)
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setPadding(6, 6, 6, 6)
-        })
+        renderRepoBreadcrumbs(currentRepoPath)
         lifecycleScope.launch {
             try {
-                val skills = withContext(Dispatchers.IO) { skillSync.list(force = true) }
+                val entries = withContext(Dispatchers.IO) { skillSync.listPath(currentRepoPath) }
                 fileListContainer.removeAllViews()
-                fileListContainer.addView(makeFileRow("➕", "New skill.md", "push") {
-                    showAiArtifactDialog("skill", "new-skill.md", "")
+                if (currentRepoPath.isNotEmpty()) {
+                    val parent = currentRepoPath.substringBeforeLast('/', "")
+                    fileListContainer.addView(makeFileRow("📁", "..", "up") { loadGitHubRepoInFiles(parent) })
+                }
+                val defaultKind = when {
+                    currentRepoPath.startsWith("library") -> "script"
+                    currentRepoPath.startsWith("skills") -> "skill"
+                    else -> "skill"
+                }
+                fileListContainer.addView(makeFileRow("➕", "New file in ${currentRepoPath.ifEmpty { "repo root" }}", "push") {
+                    showAiArtifactDialog(defaultKind, if (currentRepoPath.isEmpty()) "new-skill.md" else "$currentRepoPath/new-file.md", "")
                 })
-                for (sk in skills) {
-                    fileListContainer.addView(makeFileRow("📘", sk.name, "repo") {
-                        lifecycleScope.launch {
-                            try {
-                                val body = withContext(Dispatchers.IO) { skillSync.read(sk) }
-                                editingGitHubSkill = sk
-                                currentEditingPath = sk.path
-                                fileEditorTitle.text = "github:${sk.path}"
-                                fileEditorView.setText(body)
-                            } catch (e: Exception) {
-                                LogBus.error("Skill read failed: ${e.message}")
+                for (entry in entries) {
+                    if (entry.isDir) {
+                        fileListContainer.addView(makeFileRow("📁", "${entry.name}/", "dir") {
+                            loadGitHubRepoInFiles(entry.path)
+                        })
+                    } else {
+                        val row = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(8, 10, 8, 10)
+                        }
+                        val nameTv = TextView(this@MainActivity).apply {
+                            text = "📄  ${entry.name}"
+                            setTextColor(fgColor)
+                            textSize = 13f
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                            setOnClickListener {
+                                lifecycleScope.launch {
+                                    try {
+                                        val body = withContext(Dispatchers.IO) { skillSync.readPath(entry.path) }
+                                        editingGitHubSkill = Skill(entry.name, entry.path, entry.sha)
+                                        currentEditingPath = entry.path
+                                        fileEditorTitle.text = "github:${entry.path}"
+                                        fileEditorView.setText(body)
+                                    } catch (e: Exception) {
+                                        LogBus.error("Repo read failed: ${e.message}")
+                                    }
+                                }
                             }
                         }
-                    })
+                        val delBtn = Button(this@MainActivity).apply {
+                            text = "Delete"
+                            isAllCaps = false
+                            textSize = 11f
+                            setOnClickListener { confirmDeleteGitHubEntry(entry) }
+                        }
+                        row.addView(nameTv)
+                        row.addView(delBtn)
+                        fileListContainer.addView(row)
+                    }
                 }
             } catch (e: Exception) {
                 LogBus.error("Repo list failed: ${e.message}")
             }
         }
+    }
+
+    private fun confirmDeleteGitHubEntry(entry: GitHubSkillSync.RepoEntry) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete from GitHub?")
+            .setMessage("Delete ${entry.path} from ${vault.skillRepo}?")
+            .setPositiveButton("Delete") { _, _ ->
+                lifecycleScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) { skillSync.deletePath(entry.path, entry.sha) }
+                        LogBus.ok("Deleted ${entry.path} from ${vault.skillRepo}")
+                        loadGitHubRepoInFiles(currentRepoPath)
+                        if (activeTab == Tab.LIBRARY) refreshLibraryTab()
+                    } catch (e: Exception) {
+                        LogBus.error("Delete failed: ${e.message}")
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showAiArtifactDialog(defaultKind: String, initialName: String, initialContent: String) {

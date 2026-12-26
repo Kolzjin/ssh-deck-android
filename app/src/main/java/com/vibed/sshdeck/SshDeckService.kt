@@ -238,6 +238,22 @@ class SshDeckService : Service() {
         return exec(wrapped)
     }
 
+    suspend fun execGitWithToken(command: String, githubUser: String = "x-access-token", githubPat: String? = null): ExecResult {
+        val token = githubPat?.takeIf { it.isNotBlank() } ?: vault.githubPat.takeIf { it.isNotBlank() }
+        if (token == null) return exec(command)
+        val userB64 = android.util.Base64.encodeToString(githubUser.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val tokB64 = android.util.Base64.encodeToString(token.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val helper = """
+            ASK_SCRIPT=$(mktemp /tmp/sshdeck_ask_XXXXXX.sh)
+            printf '#!/bin/sh
+case "$1" in *Username*) printf "%s\n" "'$userB64'" | base64 -d ;; *) printf "%s\n" "'$tokB64'" | base64 -d ;; esac
+' > "$ASK_SCRIPT"
+            chmod 700 "$ASK_SCRIPT"
+            trap 'rm -f "$ASK_SCRIPT"' EXIT
+            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$ASK_SCRIPT" """ + command
+        return exec(helper)
+    }
+
     private fun shellQuote(text: String): String = "'" + text.replace("'", "'\\''") + "'"
 
     suspend fun listDir(path: String): List<RemoteEntry> = withContext(Dispatchers.IO) {
