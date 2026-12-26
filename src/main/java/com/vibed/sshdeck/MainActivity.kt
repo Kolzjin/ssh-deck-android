@@ -1740,27 +1740,28 @@ class MainActivity : AppCompatActivity() {
                         prop.filename
                     }
                     try {
-                        val hostSlug = vault.sshHost.ifBlank { "host" }
-                        val hostCtx = buildHostContext()
-                        val tail = transcript.takeLast(2000)
-                        val (saved, envSaved) = withContext(Dispatchers.IO) {
-                            skillSync.syncSkillAndEnv(targetName, prop.content, hostSlug) { prevEnv ->
+                        val saved = withContext(Dispatchers.IO) { skillSync.create(targetName, prop.content) }
+                        LogBus.ok("Auto-synced skill ${saved.path} (${prop.reason})")
+                        try {
+                            val hostSlug = vault.sshHost.ifBlank { "host" }
+                            val prevEnv = withContext(Dispatchers.IO) { skillSync.readHostEnv(hostSlug) }
+                            val envDraft = withContext(Dispatchers.IO) {
                                 gemini.draftOrRefineArtifact(
                                     "skill",
                                     "$hostSlug.md",
                                     "Update Terraform-like host environment map after completing goal '$goal' and syncing skill $targetName. Summary: $summary",
                                     prevEnv,
-                                    hostCtx,
-                                    tail
+                                    buildHostContext(),
+                                    transcript.takeLast(2000)
                                 )
                             }
-                        }
-                        LogBus.ok("Auto-synced skill ${saved.path} (${prop.reason})")
-                        if (envSaved != null) {
+                            val envSaved = withContext(Dispatchers.IO) { skillSync.writeHostEnv(hostSlug, envDraft) }
                             LogBus.ok("Updated host env map ${envSaved.path}")
+                        } catch (e: Exception) {
+                            LogBus.system("Host env map update skipped: ${e.message}")
                         }
                     } catch (e: Exception) {
-                        LogBus.error("Auto skill/env sync failed: ${e.message}")
+                        LogBus.error("Auto skill sync failed: ${e.message}")
                     }
                 }
 

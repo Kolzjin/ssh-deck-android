@@ -5,9 +5,6 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 data class Skill(val name: String, val path: String, val sha: String)
 
@@ -18,7 +15,6 @@ data class Skill(val name: String, val path: String, val sha: String)
 class GitHubSkillSync(private val vault: CredentialVault) {
 
     private val contentCache = HashMap<String, String>() // blob sha -> text
-    private val gitSyncMutex = Mutex()
     private var listCache: List<Skill> = emptyList()
     private var listFetchedAt: Long = 0L
 
@@ -205,19 +201,7 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         body.put("content", Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
         if (sha.isNotEmpty()) body.put("sha", sha)
 
-        var res = Http.call("PUT", contentsUrl(cleanPath), headers(false), body.toString())
-        if (res.code == 409 || res.code == 422 || res.code == 429) {
-            delay(400L)
-            val refreshed = Http.call("GET", contentsUrl(cleanPath), headers(false))
-            val retryBody = JSONObject()
-            retryBody.put("message", commitMsg)
-            retryBody.put("content", Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
-            if (refreshed.ok) {
-                val freshSha = try { JSONObject(refreshed.body).optString("sha", "") } catch (_: Exception) { "" }
-                if (freshSha.isNotEmpty()) retryBody.put("sha", freshSha)
-            }
-            res = Http.call("PUT", contentsUrl(cleanPath), headers(false), retryBody.toString())
-        }
+        val res = Http.call("PUT", contentsUrl(cleanPath), headers(false), body.toString())
         if (!res.ok) throw IOException("GitHub refused write to $cleanPath (HTTP ${res.code}): ${Http.errorText(res.body)}")
         val newSha = try {
             JSONObject(res.body).getJSONObject("content").optString("sha", "")
@@ -241,23 +225,6 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         val file = safeFileName(hostSlug).removeSuffix(".txt") + ".md"
         val path = envFolder() + "/" + file
         return putAtPath(path, content, "Update env map for $file from SSH Deck")
-    }
-
-    suspend fun syncSkillAndEnv(
-        targetName: String,
-        content: String,
-        hostSlug: String,
-        buildEnvContent: suspend (previousEnv: String) -> String
-    ): Pair<Skill, Skill?> = gitSyncMutex.withLock {
-        val savedSkill = create(targetName, content)
-        val prevEnv = readHostEnv(hostSlug)
-        val nextEnv = buildEnvContent(prevEnv)
-        val savedEnv = if (nextEnv.isNotBlank() && nextEnv != prevEnv) {
-            writeHostEnv(hostSlug, nextEnv)
-        } else {
-            null
-        }
-        savedSkill to savedEnv
     }
 
     suspend fun writeLibraryItem(name: String, content: String): Skill {
