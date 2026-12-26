@@ -1527,7 +1527,7 @@ class MainActivity : AppCompatActivity() {
         name.lowercase()
             .removeSuffix(".md")
             .removeSuffix(".txt")
-            .replace(Regex("[-_]+(v\d+|fix|new|old|copy|draft|temp)$"), "")
+            .replace(Regex("[-_]+(v\\d+|fix|new|old|copy|draft|temp)$"), "")
             .replace(Regex("[^a-z0-9]+"), "")
 
     private fun maybeProposeNewSkill(goal: String, stepsTaken: Int, summary: String, transcript: String) {
