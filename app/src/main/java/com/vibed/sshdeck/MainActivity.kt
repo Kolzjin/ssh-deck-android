@@ -1,1102 +1,1508 @@
 package com.vibed.sshdeck
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
-import android.util.Base64
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.inputmethod.EditorInfo
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
-import android.widget.CompoundButton
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.RadioButton
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
-import androidx.core.widget.doAfterTextChanged
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import kotlin.coroutines.resume
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class Tab { TERMINAL, FILES, SETTINGS }
-
-    private fun <T : View> bind(id: Int): Lazy<T> = lazy { findViewById<T>(id) }
-
-    // ---------- views ----------
-    private val chipStatus by bind<TextView>(R.id.chipStatus)
-    private val swKeepAlive by bind<SwitchCompat>(R.id.swKeepAlive)
-    private val btnConnect by bind<Button>(R.id.btnConnect)
-    private val tabTerminal by bind<Button>(R.id.tabTerminal)
-    private val tabFiles by bind<Button>(R.id.tabFiles)
-    private val tabSettings by bind<Button>(R.id.tabSettings)
-    private val paneTerminal by bind<View>(R.id.paneTerminal)
-    private val paneFiles by bind<View>(R.id.paneFiles)
-    private val paneSettings by bind<View>(R.id.paneSettings)
-
-    private val consoleScroll by bind<ScrollView>(R.id.consoleScroll)
-    private val console by bind<TextView>(R.id.console)
-    private val etCommand by bind<EditText>(R.id.etCommand)
-    private val cbTmux by bind<CheckBox>(R.id.cbTmux)
-    private val btnRun by bind<Button>(R.id.btnRun)
-    private val btnTmuxCapture by bind<Button>(R.id.btnTmuxCapture)
-    private val btnCopyConsole by bind<Button>(R.id.btnCopyConsole)
-    private val btnClearConsole by bind<Button>(R.id.btnClearConsole)
-    private val etAiPrompt by bind<EditText>(R.id.etAiPrompt)
-    private val btnAiGenerate by bind<Button>(R.id.btnAiGenerate)
-    private val etAiResult by bind<EditText>(R.id.etAiResult)
-    private val btnAiRun by bind<Button>(R.id.btnAiRun)
-    private val swAutoExec by bind<SwitchCompat>(R.id.swAutoExec)
-    private val etAgentGoal by bind<EditText>(R.id.etAgentGoal)
-    private val etMaxSteps by bind<EditText>(R.id.etMaxSteps)
-    private val swConfirm by bind<SwitchCompat>(R.id.swConfirm)
-    private val btnAgentStart by bind<Button>(R.id.btnAgentStart)
-    private val btnAgentStop by bind<Button>(R.id.btnAgentStop)
-    private val btnToggleScratch by bind<Button>(R.id.btnToggleScratch)
-    private val scratchPanel by bind<View>(R.id.scratchPanel)
-    private val etScratch by bind<EditText>(R.id.etScratch)
-    private val btnScratchRun by bind<Button>(R.id.btnScratchRun)
-    private val btnScratchToLib by bind<Button>(R.id.btnScratchToLib)
-    private val btnScratchClear by bind<Button>(R.id.btnScratchClear)
-    private val etSnipName by bind<EditText>(R.id.etSnipName)
-    private val btnSnipSave by bind<Button>(R.id.btnSnipSave)
-    private val snipList by bind<LinearLayout>(R.id.snipList)
-    private val btnPasteRun by bind<Button>(R.id.btnPasteRun)
-    private val btnSkillsRefresh by bind<Button>(R.id.btnSkillsRefresh)
-    private val btnSkillSave by bind<Button>(R.id.btnSkillSave)
-    private val swUseSkills by bind<SwitchCompat>(R.id.swUseSkills)
-    private val skillList by bind<LinearLayout>(R.id.skillList)
-
-    private val etPath by bind<EditText>(R.id.etPath)
-    private val btnPathGo by bind<Button>(R.id.btnPathGo)
-    private val btnUp by bind<Button>(R.id.btnUp)
-    private val btnRefreshDir by bind<Button>(R.id.btnRefreshDir)
-    private val btnNewFile by bind<Button>(R.id.btnNewFile)
-    private val btnNewDir by bind<Button>(R.id.btnNewDir)
-    private val tvDir by bind<TextView>(R.id.tvDir)
-    private val fileList by bind<LinearLayout>(R.id.fileList)
-    private val tvOpenFile by bind<TextView>(R.id.tvOpenFile)
-    private val etFileContent by bind<EditText>(R.id.etFileContent)
-    private val btnFileSave by bind<Button>(R.id.btnFileSave)
-    private val btnFileDelete by bind<Button>(R.id.btnFileDelete)
-    private val btnFileClose by bind<Button>(R.id.btnFileClose)
-
-    private val etGeminiKey by bind<EditText>(R.id.etGeminiKey)
-    private val btnGeminiValidate by bind<Button>(R.id.btnGeminiValidate)
-    private val btnModelsRefresh by bind<Button>(R.id.btnModelsRefresh)
-    private val tvGeminiStatus by bind<TextView>(R.id.tvGeminiStatus)
-    private val spModel by bind<Spinner>(R.id.spModel)
-    private val etGithubPat by bind<EditText>(R.id.etGithubPat)
-    private val btnGithubValidate by bind<Button>(R.id.btnGithubValidate)
-    private val tvGithubStatus by bind<TextView>(R.id.tvGithubStatus)
-    private val etSkillRepo by bind<EditText>(R.id.etSkillRepo)
-    private val etSkillFolder by bind<EditText>(R.id.etSkillFolder)
-    private val etHost by bind<EditText>(R.id.etHost)
-    private val etPort by bind<EditText>(R.id.etPort)
-    private val etUser by bind<EditText>(R.id.etUser)
-    private val rbPassword by bind<RadioButton>(R.id.rbPassword)
-    private val rbKey by bind<RadioButton>(R.id.rbKey)
-    private val etPassword by bind<EditText>(R.id.etPassword)
-    private val etPrivateKey by bind<EditText>(R.id.etPrivateKey)
-    private val etPassphrase by bind<EditText>(R.id.etPassphrase)
-    private val etTmux by bind<EditText>(R.id.etTmux)
-    private val etHeartbeat by bind<EditText>(R.id.etHeartbeat)
-    private val btnSaveSettings by bind<Button>(R.id.btnSaveSettings)
-    private val btnForgetHostKey by bind<Button>(R.id.btnForgetHostKey)
-
-    // ---------- state ----------
     private lateinit var vault: CredentialVault
     private lateinit var gemini: GeminiClient
-    private lateinit var skills: GitHubSkillSync
+    private lateinit var skillSync: GitHubSkillSync
 
     private var service: SshDeckService? = null
-    private var serviceJob: Job? = null
+    private var bound = false
     private var agentJob: Job? = null
     private var agentHandle: AgentHandle? = null
-    private var scratchSaveJob: Job? = null
-    private var suppressKeepAlive = false
-    private var currentDir = ""
-    private var openFilePath: String? = null
-    private var snippets: MutableList<Snippet> = ArrayList()
-    private var skillCache: List<Skill> = emptyList()
 
-    private val notificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (!granted) {
-                LogBus.system("Notifications are off: the Keep-Alive notification is hidden, but the service still runs.")
-            }
-        }
+    private enum class Tab(val label: String) {
+        RUN("Run"),
+        FILES("Files"),
+        LOGS("Logs"),
+        CONFIG("Config")
+    }
 
-    private val connection = object : ServiceConnection {
+    private enum class Mode(val label: String) {
+        AI_CMD("AI Cmd"),
+        AGENT("Agent")
+    }
+
+    private var activeTab = Tab.RUN
+    private var mode = Mode.AI_CMD
+    private var sessionAskpassSecret: String? = null
+
+    private lateinit var connDot: View
+    private lateinit var hostsButton: Button
+    private lateinit var connectBtn: Button
+    private lateinit var pillSsh: TextView
+    private lateinit var pillGemini: TextView
+    private lateinit var pillGithub: TextView
+
+    private lateinit var runTabView: View
+    private lateinit var filesTabView: View
+    private lateinit var logsTabView: View
+    private lateinit var configTabView: View
+    private val tabButtons = HashMap<Tab, Button>()
+    private val tabIndicators = HashMap<Tab, View>()
+
+    private lateinit var consoleView: TextView
+    private lateinit var consoleScroll: ScrollView
+    private lateinit var inputBox: EditText
+    private lateinit var modeLabel: TextView
+    private var stepsButton: Button? = null
+
+    private lateinit var logsFullView: TextView
+    private lateinit var logsFullScroll: ScrollView
+
+    private lateinit var breadcrumbBar: LinearLayout
+    private lateinit var fileListContainer: LinearLayout
+    private lateinit var fileEditorTitle: TextView
+    private lateinit var fileEditorView: EditText
+    private lateinit var execToggleCb: CheckBox
+    private var currentBrowsePath: String = ""
+    private var currentEditingPath: String? = null
+
+    private lateinit var configSummaryView: TextView
+
+    private val bgColor = 0xFF0B0F14.toInt()
+    private val cardColor = 0xFF131922.toInt()
+    private val borderColor = 0xFF232C3A.toInt()
+    private val fgColor = 0xFFE2E8F0.toInt()
+    private val mutedColor = 0xFF94A3B8.toInt()
+    private val accentColor = 0xFF38BDF8.toInt()
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    private val serviceConn = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            val local = binder as? SshDeckService.LocalBinder ?: return
-            service = local.getService()
-            observeService()
+            val local = (binder as? SshDeckService.LocalBinder)?.service() ?: return
+            service = local
+            bound = true
+            lifecycleScope.launch {
+                local.state.collect { st ->
+                    renderConnectionState(st)
+                }
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
-            serviceJob?.cancel()
-            renderState(ConnState.DISCONNECTED)
+            bound = false
+            renderConnectionState(ConnectionState.DISCONNECTED)
         }
     }
 
-    // ---------- lifecycle ----------
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-        window.statusBarColor = BG
-        window.navigationBarColor = BG
-
         vault = CredentialVault(applicationContext)
         gemini = GeminiClient(vault)
-        skills = GitHubSkillSync(vault)
+        skillSync = GitHubSkillSync(vault)
 
-        applyTheme(findViewById<View>(android.R.id.content))
-        spModel.background = rounded(FIELD, 8)
-
-        loadSettingsIntoFields()
-        wireTopBar()
-        wireTerminal()
-        wireAi()
-        wireAgent()
-        wireScratchAndLibrary()
-        wireSkills()
-        wireFiles()
-        wireSettings()
-
-        renderSnippets()
-        showScratch(false)
-        setAgentRunning(false)
-        showTab(Tab.TERMINAL)
-        renderState(ConnState.DISCONNECTED)
-        requestNotificationPermission()
+        requestPostNotificationsIfNeeded()
+        buildUi()
+        replayLogs()
+        renderStatusPills()
+        switchTab(Tab.RUN)
 
         lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                console.text = ""
-                for (line in LogBus.snapshot()) appendLine(line)
-                LogBus.lines.collect { appendLine(it) }
+            LogBus.lines.collect { line ->
+                appendLogLine(line)
             }
         }
-        LogBus.system("SSH Deck ready. Set the host in Settings, then tap Connect.")
     }
 
     override fun onStart() {
         super.onStart()
-        bindService(Intent(this, SshDeckService::class.java), connection, Context.BIND_AUTO_CREATE)
+        val intent = Intent(this, SshDeckService::class.java)
+        bindService(intent, serviceConn, Context.BIND_AUTO_CREATE)
     }
 
     override fun onStop() {
-        serviceJob?.cancel()
-        service = null
-        try {
-            unbindService(connection)
-        } catch (e: IllegalArgumentException) {
-            // was not bound
+        if (bound) {
+            unbindService(serviceConn)
+            bound = false
         }
         super.onStop()
     }
 
-    private fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
-
-    private fun observeService() {
-        val s = service ?: return
-        serviceJob?.cancel()
-        serviceJob = lifecycleScope.launch {
-            launch { s.state.collect { renderState(it) } }
-            launch { s.keepAlive.collect { renderKeepAlive(it) } }
-        }
-    }
-
-    // ---------- theme ----------
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
-
-    private fun rounded(color: Int, radiusDp: Int): GradientDrawable {
-        val drawable = GradientDrawable()
-        drawable.setColor(color)
-        drawable.cornerRadius = dp(radiusDp).toFloat()
-        return drawable
-    }
-
-    private fun applyTheme(view: View) {
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) applyTheme(view.getChildAt(i))
-        }
-        if (view is CompoundButton) {
-            view.setTextColor(TEXT)
-            view.typeface = Typeface.MONOSPACE
-        } else if (view is Button) {
-            styleButton(view)
-        } else if (view is EditText) {
-            view.setTextColor(TEXT)
-            view.setHintTextColor(HINT)
-            view.typeface = Typeface.MONOSPACE
-            view.background = rounded(FIELD, 8)
-            view.setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-    }
-
-    private fun styleButton(button: Button) {
-        button.isAllCaps = false
-        button.setTextColor(TEXT)
-        button.textSize = 12f
-        button.typeface = Typeface.MONOSPACE
-        button.minHeight = 0
-        button.minimumHeight = 0
-        button.minWidth = 0
-        button.minimumWidth = 0
-        button.setPadding(dp(10), dp(7), dp(10), dp(7))
-        button.background = rounded(BUTTON_BG, 8)
-    }
-
-    private fun setChip(state: ConnState) {
-        val label: String
-        val color: Int
-        when (state) {
-            ConnState.CONNECTED -> {
-                label = "CONNECTED"
-                color = OK_COLOR
-            }
-            ConnState.CONNECTING -> {
-                label = "CONNECTING"
-                color = WARN_COLOR
-            }
-            ConnState.RECONNECTING -> {
-                label = "RECONNECTING"
-                color = WARN_COLOR
-            }
-            ConnState.DISCONNECTED -> {
-                label = "DISCONNECTED"
-                color = SLATE
+    private fun requestPostNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        chipStatus.text = "● $label"
-        chipStatus.setTextColor(color)
-        chipStatus.background = rounded(CHIP_BG, 12)
     }
 
-    private fun renderState(state: ConnState) {
-        setChip(state)
-        btnConnect.text = if (state == ConnState.DISCONNECTED) "Connect" else "Disconnect"
+    private fun cardDrawable(fill: Int = cardColor, stroke: Int = borderColor, radiusDp: Float = 12f): GradientDrawable {
+        val d = GradientDrawable()
+        d.setColor(fill)
+        d.cornerRadius = radiusDp * resources.displayMetrics.density
+        d.setStroke((1f * resources.displayMetrics.density).toInt().coerceAtLeast(1), stroke)
+        return d
     }
 
-    private fun renderKeepAlive(on: Boolean) {
-        suppressKeepAlive = true
-        swKeepAlive.isChecked = on
-        suppressKeepAlive = false
+    private fun pillDrawable(dotActive: Boolean): GradientDrawable {
+        val d = GradientDrawable()
+        d.setColor(0xFF151C26.toInt())
+        d.cornerRadius = 999f
+        d.setStroke(
+            (1f * resources.displayMetrics.density).toInt().coerceAtLeast(1),
+            if (dotActive) 0xFF10B981.toInt() else 0xFF334155.toInt()
+        )
+        return d
     }
 
-    private fun showTab(tab: Tab) {
-        paneTerminal.visibility = if (tab == Tab.TERMINAL) View.VISIBLE else View.GONE
-        paneFiles.visibility = if (tab == Tab.FILES) View.VISIBLE else View.GONE
-        paneSettings.visibility = if (tab == Tab.SETTINGS) View.VISIBLE else View.GONE
-        tabTerminal.background = rounded(if (tab == Tab.TERMINAL) TAB_ACTIVE else BUTTON_BG, 8)
-        tabFiles.background = rounded(if (tab == Tab.FILES) TAB_ACTIVE else BUTTON_BG, 8)
-        tabSettings.background = rounded(if (tab == Tab.SETTINGS) TAB_ACTIVE else BUTTON_BG, 8)
-    }
-
-    // ---------- console ----------
-
-    private fun appendLine(line: LogLine) {
-        val text = LogBus.format(line) + "\n"
-        val span = SpannableString(text)
-        span.setSpan(ForegroundColorSpan(line.role.argb), 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        console.append(span)
-        val editable = console.editableText
-        if (editable != null && editable.length > 60000) {
-            editable.delete(0, editable.length - 40000)
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bgColor)
+            setPadding(16, 16, 16, 8)
         }
-        consoleScroll.post { consoleScroll.fullScroll(View.FOCUS_DOWN) }
-    }
 
-    // ---------- settings ----------
-
-    private fun populateModels() {
-        val names = LinkedHashSet<String>()
-        names.addAll(GeminiClient.FALLBACK_MODELS)
-        names.addAll(vault.knownModels)
-        names.add(gemini.currentModel())
-        val list = names.toList()
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, list)
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        spModel.adapter = adapter
-        val index = list.indexOf(gemini.currentModel())
-        if (index >= 0) spModel.setSelection(index)
-    }
-
-    private fun loadSettingsIntoFields() {
-        etGeminiKey.setText(vault.geminiKey)
-        populateModels()
-        etGithubPat.setText(vault.githubPat)
-        etSkillRepo.setText(vault.skillRepo)
-        etSkillFolder.setText(vault.skillFolder)
-        etHost.setText(vault.sshHost)
-        etPort.setText(vault.sshPort.toString())
-        etUser.setText(vault.sshUser)
-        rbKey.isChecked = vault.sshAuth == "key"
-        rbPassword.isChecked = vault.sshAuth != "key"
-        etPassword.setText(vault.sshPassword)
-        etPrivateKey.setText(vault.sshKey)
-        etPassphrase.setText(vault.sshPassphrase)
-        etTmux.setText(vault.tmuxSession)
-        etHeartbeat.setText(vault.heartbeatSec.toString())
-        etMaxSteps.setText(vault.maxSteps.toString())
-        swConfirm.isChecked = vault.confirmSteps
-        swUseSkills.isChecked = vault.useSkills
-        etScratch.setText(vault.scratchpad)
-        renderKeepAlive(vault.keepAlive)
-        snippets = vault.loadSnippets().toMutableList()
-    }
-
-    private fun saveSettings() {
-        vault.geminiKey = etGeminiKey.text.toString()
-        val selected = spModel.selectedItem as? String
-        if (!selected.isNullOrBlank()) vault.geminiModel = selected
-        applySkillFields()
-        vault.sshHost = etHost.text.toString()
-        vault.sshPort = etPort.text.toString().trim().toIntOrNull() ?: 22
-        vault.sshUser = etUser.text.toString()
-        vault.sshAuth = if (rbKey.isChecked) "key" else "password"
-        vault.sshPassword = etPassword.text.toString()
-        vault.sshKey = etPrivateKey.text.toString()
-        vault.sshPassphrase = etPassphrase.text.toString()
-        vault.tmuxSession = etTmux.text.toString()
-        vault.heartbeatSec = etHeartbeat.text.toString().trim().toIntOrNull() ?: 25
-        vault.useSkills = swUseSkills.isChecked
-        vault.confirmSteps = swConfirm.isChecked
-    }
-
-    private fun applySkillFields() {
-        vault.githubPat = etGithubPat.text.toString()
-        vault.skillRepo = etSkillRepo.text.toString()
-        vault.skillFolder = etSkillFolder.text.toString()
-    }
-
-    private fun setStatus(view: TextView, ok: Boolean, message: String) {
-        view.text = message
-        view.setTextColor(if (ok) OK_COLOR else ERROR_COLOR)
-    }
-
-    private fun wireSettings() {
-        btnSaveSettings.setOnClickListener {
-            saveSettings()
-            LogBus.ok("Settings saved (encrypted).")
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardDrawable()
+            setPadding(12, 10, 12, 10)
         }
-        btnForgetHostKey.setOnClickListener {
-            vault.clearFingerprints()
-            LogBus.system("Pinned host keys cleared. The next connection trusts the host key it sees.")
+        connDot = View(this).apply {
+            val size = (10f * resources.displayMetrics.density).toInt()
+            layoutParams = LinearLayout.LayoutParams(size, size).apply { rightMargin = 10 }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFF64748B.toInt())
+            }
         }
-        btnGeminiValidate.setOnClickListener {
-            val key = etGeminiKey.text.toString().trim()
-            val model = (spModel.selectedItem as? String) ?: gemini.currentModel()
-            tvGeminiStatus.text = "Validating…"
-            tvGeminiStatus.setTextColor(SLATE)
-            lifecycleScope.launch {
-                val result = vault.validateGeminiKey(key, model)
-                setStatus(tvGeminiStatus, result.valid, result.message)
-                if (result.valid) {
-                    vault.geminiKey = key
-                    if (result.models.isNotEmpty()) {
-                        vault.knownModels = result.models
-                        populateModels()
-                    }
-                    LogBus.ok("Gemini: " + result.message)
-                } else {
-                    LogBus.error("Gemini: " + result.message)
+        hostsButton = Button(this).apply {
+            text = activeHostLabel()
+            setTextColor(fgColor)
+            textSize = 12f
+            isAllCaps = false
+            setBackgroundColor(0xFF1B2330.toInt())
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = 8
+            }
+            setOnClickListener { showHostLibraryDialog() }
+        }
+        connectBtn = Button(this).apply {
+            text = "Connect"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { toggleConnect() }
+        }
+        val verBadge = TextView(this).apply {
+            text = "v0.4.0"
+            setTextColor(mutedColor)
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setPadding(10, 6, 6, 6)
+        }
+        topBar.addView(connDot)
+        topBar.addView(hostsButton)
+        topBar.addView(connectBtn)
+        topBar.addView(verBadge)
+        root.addView(topBar)
+
+        val pillsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 10, 0, 10)
+        }
+        pillSsh = makePill("SSH")
+        pillGemini = makePill("Gemini")
+        pillGithub = makePill("GitHub")
+        pillsRow.addView(pillSsh)
+        pillsRow.addView(pillGemini)
+        pillsRow.addView(pillGithub)
+        root.addView(pillsRow)
+
+        val contentSlot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        runTabView = buildRunTab()
+        filesTabView = buildFilesTab()
+        logsTabView = buildLogsTab()
+        configTabView = buildConfigTab()
+        contentSlot.addView(runTabView)
+        contentSlot.addView(filesTabView)
+        contentSlot.addView(logsTabView)
+        contentSlot.addView(configTabView)
+        root.addView(contentSlot)
+
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = cardDrawable(radiusDp = 12f)
+            setPadding(4, 6, 4, 4)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 8 }
+        }
+        Tab.entries.forEach { t ->
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val btn = Button(this).apply {
+                text = t.label
+                isAllCaps = false
+                textSize = 12f
+                setBackgroundColor(0x00000000)
+                setTextColor(mutedColor)
+                setOnClickListener { switchTab(t) }
+            }
+            val bar = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (3f * resources.displayMetrics.density).toInt().coerceAtLeast(2)
+                )
+                setBackgroundColor(0x00000000)
+            }
+            tabButtons[t] = btn
+            tabIndicators[t] = bar
+            col.addView(btn)
+            col.addView(bar)
+            tabBar.addView(col)
+        }
+        root.addView(tabBar)
+
+        setContentView(root)
+    }
+
+    private fun makePill(label: String): TextView {
+        return TextView(this).apply {
+            text = "● $label"
+            textSize = 11f
+            setPadding(18, 8, 18, 8)
+            background = pillDrawable(false)
+            setTextColor(mutedColor)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = 10 }
+        }
+    }
+
+    private fun renderStatusPills() {
+        val sshOk = service?.state?.value == ConnectionState.CONNECTED
+        pillSsh.background = pillDrawable(sshOk)
+        pillSsh.setTextColor(if (sshOk) 0xFF34D399.toInt() else mutedColor)
+
+        val gemOk = vault.geminiKey.isNotBlank()
+        pillGemini.background = pillDrawable(gemOk)
+        pillGemini.setTextColor(if (gemOk) 0xFF34D399.toInt() else mutedColor)
+
+        val ghOk = vault.skillRepo.isNotBlank()
+        pillGithub.background = pillDrawable(ghOk)
+        pillGithub.setTextColor(if (ghOk) 0xFF34D399.toInt() else mutedColor)
+    }
+
+    private fun switchTab(tab: Tab) {
+        activeTab = tab
+        runTabView.visibility = if (tab == Tab.RUN) View.VISIBLE else View.GONE
+        filesTabView.visibility = if (tab == Tab.FILES) View.VISIBLE else View.GONE
+        logsTabView.visibility = if (tab == Tab.LOGS) View.VISIBLE else View.GONE
+        configTabView.visibility = if (tab == Tab.CONFIG) View.VISIBLE else View.GONE
+
+        Tab.entries.forEach { t ->
+            val selected = t == tab
+            tabButtons[t]?.setTextColor(if (selected) accentColor else mutedColor)
+            tabIndicators[t]?.setBackgroundColor(if (selected) accentColor else 0x00000000)
+        }
+
+        if (tab == Tab.FILES) {
+            val target = currentBrowsePath.ifBlank { defaultBrowserPath() }
+            loadFilesDirectory(target)
+        } else if (tab == Tab.CONFIG) {
+            refreshConfigSummary()
+        } else if (tab == Tab.LOGS) {
+            logsFullScroll.post { logsFullScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        }
+    }
+
+    private fun buildRunTab(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+
+        val modeScroll = HorizontalScrollView(this).apply { setPadding(0, 0, 0, 8) }
+        val modeBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        Mode.entries.forEach { m ->
+            val b = Button(this).apply {
+                text = m.label
+                isAllCaps = false
+                textSize = 12f
+                setOnClickListener {
+                    mode = m
+                    modeLabel.text = "Mode: ${m.label}"
                 }
             }
+            modeBar.addView(b)
         }
-        btnModelsRefresh.setOnClickListener {
-            vault.geminiKey = etGeminiKey.text.toString()
-            tvGeminiStatus.text = "Refreshing models…"
-            tvGeminiStatus.setTextColor(SLATE)
-            lifecycleScope.launch {
-                val result = gemini.refreshModels()
-                setStatus(tvGeminiStatus, result.valid, result.message)
-                if (result.valid) populateModels()
+        stepsButton = Button(this).apply {
+            text = "Steps: ${vault.maxSteps}"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { showMaxStepsDialog() }
+        }
+        val stopBtn = Button(this).apply {
+            text = "Stop"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener {
+                agentHandle?.stop()
+                agentJob?.cancel()
             }
         }
-        btnGithubValidate.setOnClickListener {
-            val pat = etGithubPat.text.toString().trim()
-            tvGithubStatus.text = "Validating…"
-            tvGithubStatus.setTextColor(SLATE)
-            lifecycleScope.launch {
-                val result = vault.validateGitHubToken(pat)
-                setStatus(tvGithubStatus, result.valid, result.message)
-                if (result.valid) {
-                    vault.githubPat = pat
-                    LogBus.ok("GitHub: " + result.message)
-                } else {
-                    LogBus.error("GitHub: " + result.message)
-                }
+        modeBar.addView(stepsButton)
+        modeBar.addView(stopBtn)
+        modeScroll.addView(modeBar)
+        col.addView(modeScroll)
+
+        modeLabel = TextView(this).apply {
+            text = "Mode: ${mode.label}"
+            setTextColor(mutedColor)
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setPadding(0, 0, 0, 6)
+        }
+        col.addView(modeLabel)
+
+        consoleView = TextView(this).apply {
+            setTextColor(fgColor)
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setPadding(12, 12, 12, 12)
+            setTextIsSelectable(true)
+        }
+        consoleScroll = ScrollView(this).apply {
+            background = cardDrawable()
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(consoleView)
+        }
+        col.addView(consoleScroll)
+
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 10, 0, 0)
+        }
+        inputBox = EditText(this).apply {
+            hint = "SSH command or natural-language request…"
+            setHintTextColor(mutedColor)
+            setTextColor(fgColor)
+            background = cardDrawable()
+            setPadding(12, 10, 12, 10)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            maxLines = 3
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = 8
             }
+        }
+        val sendBtn = Button(this).apply {
+            text = "Run"
+            isAllCaps = false
+            setOnClickListener { submitInput() }
+        }
+        inputRow.addView(inputBox)
+        inputRow.addView(sendBtn)
+        col.addView(inputRow)
+        return col
+    }
+
+    private fun buildFilesTab(): View {
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val pathCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable()
+            setPadding(12, 12, 12, 12)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 12 }
+        }
+        val pathHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val pathTitle = TextView(this).apply {
+            text = "Path"
+            setTextColor(fgColor)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val gitStatusBtn = Button(this).apply {
+            text = "Git Status"
+            isAllCaps = false
+            textSize = 11f
+            setOnClickListener { runGitAction("status -sb") }
+        }
+        val gitPullBtn = Button(this).apply {
+            text = "Git Pull"
+            isAllCaps = false
+            textSize = 11f
+            setOnClickListener { runGitAction("pull") }
+        }
+        pathHeader.addView(pathTitle)
+        pathHeader.addView(gitStatusBtn)
+        pathHeader.addView(gitPullBtn)
+        pathCard.addView(pathHeader)
+
+        val crumbScroll = HorizontalScrollView(this).apply { setPadding(0, 8, 0, 8) }
+        breadcrumbBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        crumbScroll.addView(breadcrumbBar)
+        pathCard.addView(crumbScroll)
+
+        fileListContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        pathCard.addView(fileListContainer)
+        col.addView(pathCard)
+
+        val editorCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable()
+            setPadding(12, 12, 12, 12)
+        }
+        val editorHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fileEditorTitle = TextView(this).apply {
+            text = "File Viewer / Editor"
+            setTextColor(fgColor)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        execToggleCb = CheckBox(this).apply {
+            text = "+x"
+            setTextColor(mutedColor)
+            isChecked = true
+        }
+        val newFileBtn = Button(this).apply {
+            text = "New"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { promptNewRemoteFile() }
+        }
+        val saveBtn = Button(this).apply {
+            text = "Save Changes"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { saveCurrentRemoteFile() }
+        }
+        editorHeader.addView(fileEditorTitle)
+        editorHeader.addView(newFileBtn)
+        editorHeader.addView(execToggleCb)
+        editorHeader.addView(saveBtn)
+        editorCard.addView(editorHeader)
+
+        fileEditorView = EditText(this).apply {
+            hint = "Tap a file above to inspect or edit…"
+            setHintTextColor(mutedColor)
+            setTextColor(fgColor)
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            minLines = 10
+            gravity = Gravity.TOP or Gravity.START
+            setBackgroundColor(0xFF0E131B.toInt())
+            setPadding(12, 12, 12, 12)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 8 }
+        }
+        editorCard.addView(fileEditorView)
+        col.addView(editorCard)
+
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun buildLogsTab(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 8)
+        }
+        val clearBtn = Button(this).apply {
+            text = "Clear Logs"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener {
+                LogBus.clear()
+                consoleView.text = ""
+                logsFullView.text = ""
+            }
+        }
+        val bottomBtn = Button(this).apply {
+            text = "Bottom"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { logsFullScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        }
+        actions.addView(clearBtn)
+        actions.addView(bottomBtn)
+        col.addView(actions)
+
+        logsFullView = TextView(this).apply {
+            setTextColor(fgColor)
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setPadding(12, 12, 12, 12)
+            setTextIsSelectable(true)
+        }
+        logsFullScroll = ScrollView(this).apply {
+            background = cardDrawable()
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(logsFullView)
+        }
+        col.addView(logsFullScroll)
+        return col
+    }
+
+    private fun buildConfigTab(): View {
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable()
+            setPadding(14, 14, 14, 14)
+        }
+        val title = TextView(this).apply {
+            text = "Targets & Vault"
+            setTextColor(fgColor)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        configSummaryView = TextView(this).apply {
+            setTextColor(mutedColor)
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setPadding(0, 8, 0, 12)
+        }
+        val hostsBtn = Button(this).apply {
+            text = "Host Library & Profiles"
+            isAllCaps = false
+            setOnClickListener { showHostLibraryDialog() }
+        }
+        val settingsBtn = Button(this).apply {
+            text = "API Keys & SSH Settings"
+            isAllCaps = false
+            setOnClickListener { showSettingsDialog() }
+        }
+        card.addView(title)
+        card.addView(configSummaryView)
+        val snippetsBtn = Button(this).apply {
+            text = "Snippets & Scripts"
+            isAllCaps = false
+            setOnClickListener { showSnippetsDialog() }
+        }
+        val skillsBtn = Button(this).apply {
+            text = "GitHub Skills Library"
+            isAllCaps = false
+            setOnClickListener { showSkillsDialog() }
+        }
+        card.addView(hostsBtn)
+        card.addView(snippetsBtn)
+        card.addView(skillsBtn)
+        card.addView(settingsBtn)
+        col.addView(card)
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun refreshConfigSummary() {
+        val hostCount = vault.loadHosts().size
+        configSummaryView.text =
+            "Active: ${vault.sshUser}@${vault.sshHost}:${vault.sshPort}\n" +
+            "Saved hosts: $hostCount\n" +
+            "Gemini model: ${gemini.currentModel()}\n" +
+            "Skill repo: ${vault.skillRepo.ifBlank { "(none)" }}\n" +
+            "ASKPASS: ${if (vault.askpassEnabled) "ON" else "OFF"} · Confirm: ${if (vault.confirmSteps) "ON" else "OFF"}"
+    }
+
+    private fun renderBreadcrumbs(path: String) {
+        breadcrumbBar.removeAllViews()
+        val parts = path.split("/").filter { it.isNotEmpty() }
+        val rootChip = Button(this).apply {
+            text = "/"
+            isAllCaps = false
+            textSize = 11f
+            setOnClickListener { loadFilesDirectory("/") }
+        }
+        breadcrumbBar.addView(rootChip)
+
+        var acc = ""
+        for (part in parts) {
+            acc += "/$part"
+            val target = acc
+            val chip = Button(this).apply {
+                text = part
+                isAllCaps = false
+                textSize = 11f
+                setOnClickListener { loadFilesDirectory(target) }
+            }
+            breadcrumbBar.addView(chip)
         }
     }
 
-    // ---------- top bar ----------
+    private fun loadFilesDirectory(dir: String) {
+        val normalized = if (dir.isBlank()) "/" else dir
+        currentBrowsePath = normalized
+        renderBreadcrumbs(normalized)
+        fileListContainer.removeAllViews()
 
-    private fun wireTopBar() {
-        tabTerminal.setOnClickListener { showTab(Tab.TERMINAL) }
-        tabFiles.setOnClickListener { showTab(Tab.FILES) }
-        tabSettings.setOnClickListener { showTab(Tab.SETTINGS) }
-
-        btnConnect.setOnClickListener {
-            val current = service?.state?.value ?: ConnState.DISCONNECTED
-            if (current == ConnState.DISCONNECTED) {
-                saveSettings()
-                val intent = Intent(this, SshDeckService::class.java).setAction(SshDeckService.ACTION_CONNECT)
-                ContextCompat.startForegroundService(this, intent)
-                LogBus.system("Connecting to " + vault.sshUser + "@" + vault.sshHost + ":" + vault.sshPort + "…")
-            } else {
-                val s = service
-                if (s != null) s.userDisconnect() else LogBus.system("Service is not ready yet, try again.")
-            }
+        val svc = service
+        if (svc == null || svc.state.value != ConnectionState.CONNECTED) {
+            fileListContainer.addView(TextView(this).apply {
+                text = "Connect over SSH to browse remote files."
+                setTextColor(mutedColor)
+                textSize = 12f
+                setPadding(4, 8, 4, 8)
+            })
+            return
         }
 
-        swKeepAlive.setOnCheckedChangeListener { _, checked ->
-            if (suppressKeepAlive) return@setOnCheckedChangeListener
-            vault.keepAlive = checked
-            val s = service
-            if (s != null) {
-                s.setKeepAlive(checked)
-            } else {
-                LogBus.system("Keep-Alive " + (if (checked) "ON" else "OFF") + " (applies on the next connection).")
-            }
-        }
-    }
-
-    private fun connectedService(): SshDeckService? {
-        val s = service
-        if (s == null || s.state.value != ConnState.CONNECTED) {
-            LogBus.error("Not connected. Tap Connect first.")
-            return null
-        }
-        return s
-    }
-
-    // ---------- terminal ----------
-
-    private fun wireTerminal() {
-        consoleScroll.setOnTouchListener { view, _ ->
-            view.parent.requestDisallowInterceptTouchEvent(true) // the console scrolls inside the page
-            false
-        }
-        btnRun.setOnClickListener {
-            val command = etCommand.text.toString().trim()
-            if (command.isEmpty()) return@setOnClickListener
-            etCommand.setText("")
-            runOnHost(command, cbTmux.isChecked, null)
-        }
-        etCommand.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEND) {
-                btnRun.performClick()
-                true
-            } else {
-                false
-            }
-        }
-        btnTmuxCapture.setOnClickListener {
-            val s = connectedService() ?: return@setOnClickListener
-            lifecycleScope.launch {
-                try {
-                    val result = s.tmuxCapture(80)
-                    LogBus.system(if (result.output.isBlank()) "(tmux pane is empty)" else result.output)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    LogBus.error("tmux capture failed: " + e.message)
-                }
-            }
-        }
-        btnCopyConsole.setOnClickListener {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("SSH Deck console", console.text))
-            LogBus.system("Console copied to the clipboard.")
-        }
-        btnClearConsole.setOnClickListener {
-            LogBus.clear()
-            console.text = ""
-        }
-    }
-
-    private fun runOnHost(command: String, useTmux: Boolean, echo: String?) {
-        LogBus.user(echo ?: "$ $command")
-        val s = connectedService() ?: return
         lifecycleScope.launch {
             try {
-                val result = if (useTmux) {
-                    s.tmuxRun(command)
-                } else {
-                    s.exec(command, 120) { line -> LogBus.system(line) }
+                val entries = svc.listDir(normalized)
+                    .filter { it.name != "." && it.name != ".." }
+                    .sortedWith(compareBy<RemoteEntry> { !it.isDirectory }.thenBy { it.name.lowercase() })
+
+                fileListContainer.removeAllViews()
+                if (normalized != "/") {
+                    val parent = normalized.substringBeforeLast('/', "").ifEmpty { "/" }
+                    fileListContainer.addView(makeFileRow("📁", "..", "dir") { loadFilesDirectory(parent) })
                 }
-                if (useTmux && result.output.isNotBlank()) LogBus.system(result.output)
-                if (result.timedOut) {
-                    LogBus.error("Timed out.")
-                } else if (result.exitCode == 0) {
-                    LogBus.ok("exit 0")
-                } else {
-                    LogBus.error("exit " + (result.exitCode ?: "?"))
+                for (e in entries) {
+                    val full = if (normalized == "/") "/${e.name}" else "${normalized.trimEnd('/')}/${e.name}"
+                    if (e.isDirectory) {
+                        fileListContainer.addView(makeFileRow("📁", e.name, "dir") { loadFilesDirectory(full) })
+                    } else {
+                        fileListContainer.addView(makeFileRow("📄", e.name, "${e.size}B") { loadRemoteFileIntoEditor(full) })
+                    }
                 }
-            } catch (e: CancellationException) {
-                throw e
             } catch (e: Exception) {
-                LogBus.error("Command failed: " + e.message)
+                LogBus.error("SFTP list failed: ${e.message}")
             }
         }
     }
 
-    private fun runScript(script: String, label: String) {
-        if (script.isBlank()) {
-            LogBus.error("Nothing to run.")
-            return
+    private fun makeFileRow(icon: String, name: String, meta: String, onClick: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(8, 12, 8, 12)
+            setOnClickListener { onClick() }
         }
-        val encoded = Base64.encodeToString(script.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        if (encoded.length > 28000) {
-            LogBus.error("The script is too long to send in one command (about 20 KB max). Save it from the Files tab and run it there.")
-            return
+        val nameTv = TextView(this).apply {
+            text = "$icon  $name"
+            setTextColor(fgColor)
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        runOnHost("printf %s '" + encoded + "' | base64 -d | bash", false, "▶ $label")
+        val metaTv = TextView(this).apply {
+            text = meta
+            setTextColor(mutedColor)
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+        }
+        row.addView(nameTv)
+        row.addView(metaTv)
+        return row
     }
 
-    // ---------- AI command ----------
-
-    private fun wireAi() {
-        btnAiGenerate.setOnClickListener {
-            val request = etAiPrompt.text.toString().trim()
-            if (request.isEmpty()) {
-                LogBus.error("Describe what the command should do first.")
-                return@setOnClickListener
+    private fun loadRemoteFileIntoEditor(remotePath: String) {
+        val svc = service ?: return
+        lifecycleScope.launch {
+            try {
+                val content = svc.readFile(remotePath)
+                currentEditingPath = remotePath
+                fileEditorTitle.text = remotePath
+                fileEditorView.setText(content)
+            } catch (e: Exception) {
+                LogBus.error("SFTP read failed: ${e.message}")
             }
-            btnAiGenerate.isEnabled = false
-            LogBus.user("AI: $request")
-            lifecycleScope.launch {
-                try {
-                    val context = if (swUseSkills.isChecked) skills.consult(request) else ""
-                    val command = gemini.commandFromText(request, context)
-                    etAiResult.setText(command)
-                    LogBus.agent("Generated command:\n$command")
-                    if (swAutoExec.isChecked) runOnHost(command, false, null)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    LogBus.error("AI Command failed: " + e.message)
-                } finally {
-                    btnAiGenerate.isEnabled = true
+        }
+    }
+
+    private fun promptNewRemoteFile() {
+        val base = currentBrowsePath.ifBlank { defaultBrowserPath() }.trimEnd('/')
+        val input = EditText(this).apply {
+            hint = "filename (e.g. deploy.sh)"
+            setText("$base/script.sh")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("New Remote File")
+            .setView(input)
+            .setPositiveButton("Create") { _, _ ->
+                val target = input.text.toString().trim()
+                if (target.isEmpty()) return@setPositiveButton
+                currentEditingPath = target
+                fileEditorTitle.text = target
+                fileEditorView.setText("")
+                LogBus.system("Drafting new file $target — tap Save Changes to write.")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun saveCurrentRemoteFile() {
+        val path = currentEditingPath
+        val svc = service
+        if (path == null || svc == null || svc.state.value != ConnectionState.CONNECTED) {
+            LogBus.error("Select a file and connect over SSH first.")
+            return
+        }
+        val content = fileEditorView.text.toString()
+        val executable = execToggleCb.isChecked
+        lifecycleScope.launch {
+            val ok = svc.writeFile(path, content, executable = executable)
+            if (ok) {
+                LogBus.ok("Saved $path${if (executable) " (+x)" else ""}")
+                loadFilesDirectory(currentBrowsePath)
+            } else {
+                LogBus.error("Failed to save $path")
+            }
+        }
+    }
+
+    private fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+
+    private fun runGitAction(subcmd: String) {
+        val svc = service
+        if (svc == null || svc.state.value != ConnectionState.CONNECTED) {
+            LogBus.error("Connect over SSH first.")
+            return
+        }
+        val dir = currentBrowsePath.ifBlank { defaultBrowserPath() }
+        val cmd = "git -C ${shellQuote(dir)} $subcmd"
+        LogBus.user(cmd)
+        lifecycleScope.launch {
+            val res = execCommandWithAskpass(svc, cmd)
+            if (res.output.isNotBlank()) {
+                if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
+            }
+            LogBus.system("exit=${res.exitCode ?: "unknown"}")
+            switchTab(Tab.RUN)
+        }
+    }
+
+    private fun toggleConnect() {
+        val current = service?.state?.value ?: ConnectionState.DISCONNECTED
+        if (current == ConnectionState.CONNECTED || current == ConnectionState.CONNECTING) {
+            val intent = Intent(this, SshDeckService::class.java).apply {
+                action = SshDeckService.ACTION_DISCONNECT
+            }
+            startService(intent)
+        } else {
+            val intent = Intent(this, SshDeckService::class.java).apply {
+                action = SshDeckService.ACTION_CONNECT
+            }
+            ContextCompat.startForegroundService(this, intent)
+        }
+    }
+
+    private fun renderConnectionState(st: ConnectionState) {
+        connectBtn.text = if (st == ConnectionState.CONNECTED) "Disconnect" else "Connect"
+        val dotColor = when (st) {
+            ConnectionState.CONNECTED -> 0xFF10B981.toInt()
+            ConnectionState.CONNECTING -> 0xFFFBBF24.toInt()
+            ConnectionState.DISCONNECTED -> 0xFF64748B.toInt()
+        }
+        (connDot.background as? GradientDrawable)?.setColor(dotColor)
+        hostsButton.text = activeHostLabel()
+        renderStatusPills()
+        if (activeTab == Tab.CONFIG) refreshConfigSummary()
+    }
+
+    private fun appendColoredLine(builder: android.text.SpannableStringBuilder, line: LogLine) {
+        if (builder.isNotEmpty()) builder.append('\n')
+        val formatted = LogBus.format(line)
+        val start = builder.length
+        builder.append(formatted)
+        builder.setSpan(
+            android.text.style.ForegroundColorSpan(line.role.argb),
+            start,
+            builder.length,
+            android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+    }
+
+    private fun replayLogs() {
+        val snap = LogBus.snapshot()
+        if (snap.isEmpty()) return
+        val sb = android.text.SpannableStringBuilder()
+        for (line in snap) appendColoredLine(sb, line)
+        consoleView.text = sb
+        logsFullView.text = sb
+        scrollConsoleToBottom()
+    }
+
+    private fun appendLogLine(line: LogLine) {
+        val sbRun = android.text.SpannableStringBuilder(consoleView.text ?: "")
+        appendColoredLine(sbRun, line)
+        consoleView.text = sbRun
+
+        val sbFull = android.text.SpannableStringBuilder(logsFullView.text ?: "")
+        appendColoredLine(sbFull, line)
+        logsFullView.text = sbFull
+        scrollConsoleToBottom()
+    }
+
+    private fun scrollConsoleToBottom() {
+        consoleScroll.post { consoleScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        logsFullScroll.post { logsFullScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun submitInput() {
+        val text = inputBox.text?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return
+        inputBox.text?.clear()
+        LogBus.user(text)
+
+        val svc = service
+        if (svc == null || svc.state.value != ConnectionState.CONNECTED) {
+            LogBus.error("Not connected to SSH host.")
+            return
+        }
+
+        when (mode) {
+            Mode.AI_CMD -> {
+                val directCmd = extractDirectSshCommand(text)
+                if (directCmd != null) {
+                    lifecycleScope.launch {
+                        val res = execCommandWithAskpass(svc, directCmd)
+                        if (res.output.isNotBlank()) {
+                            if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
+                        }
+                        LogBus.system("exit=${res.exitCode ?: "unknown"}")
+                    }
+                } else {
+                    lifecycleScope.launch {
+                        try {
+                            val cmd = withContext(Dispatchers.IO) {
+                                val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
+                                gemini.commandFromText(text, skillCtx, buildSftpContext(svc, text), buildHostContext())
+                            }
+                            LogBus.agent("Command: $cmd")
+                            if (vault.confirmSteps && !confirmCommand(cmd)) {
+                                LogBus.system("Cancelled.")
+                                return@launch
+                            }
+                            val res = execCommandWithAskpass(svc, cmd)
+                            if (res.output.isNotBlank()) {
+                                if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
+                            }
+                            LogBus.system("exit=${res.exitCode ?: "unknown"}")
+                        } catch (e: Exception) {
+                            LogBus.error("AI Cmd failed: ${e.message}")
+                        }
+                    }
+                }
+            }
+            Mode.AGENT -> {
+                agentJob?.cancel()
+                val handle = AgentHandle()
+                agentHandle = handle
+                agentJob = lifecycleScope.launch {
+                    try {
+                        val skillCtx = if (vault.useSkills) skillSync.consult(text) else ""
+                        val sftpCtx = withContext(Dispatchers.IO) { buildSftpContext(svc, text) }
+                        val summary = gemini.runAgent(
+                            goal = text,
+                            maxSteps = vault.maxSteps,
+                            skillContext = skillCtx,
+                            sftpContext = sftpCtx,
+                            hostContext = buildHostContext(),
+                            handle = handle,
+                            approve = { cmd -> if (vault.confirmSteps) confirmCommand(cmd) else true },
+                            execute = { cmd -> execCommandWithAskpass(svc, cmd) }
+                        )
+                        LogBus.ok("Summary: $summary")
+                    } catch (e: Exception) {
+                        LogBus.error("Agent failed: ${e.message}")
+                    }
                 }
             }
         }
-        btnAiRun.setOnClickListener {
-            val command = etAiResult.text.toString().trim()
-            if (command.isEmpty()) {
-                LogBus.error("Nothing generated yet.")
-                return@setOnClickListener
-            }
-            runOnHost(command, false, null)
-        }
-        swAutoExec.setOnCheckedChangeListener { button, checked ->
-            if (checked) {
+    }
+
+    private fun extractDirectSshCommand(input: String): String? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("!")) return trimmed.removePrefix("!").trim().ifEmpty { null }
+        if (listOf("|", "&&", "||", ">>", ">", "$(", ";").any { trimmed.contains(it) }) return trimmed
+        val firstToken = trimmed.split(" ", "	").first().lowercase()
+        val knownCommands = setOf(
+            "ls", "cd", "pwd", "cat", "head", "tail", "less", "more", "grep", "egrep",
+            "find", "locate", "which", "whereis", "echo", "printf", "touch", "mkdir",
+            "rmdir", "rm", "cp", "mv", "ln", "chmod", "chown", "tar", "zip", "unzip",
+            "df", "du", "free", "uptime", "uname", "whoami", "id", "hostname", "date",
+            "ps", "top", "htop", "kill", "pkill", "systemctl", "journalctl", "service",
+            "sudo", "su", "apt", "apt-get", "dpkg", "pip", "pip3", "python", "python3",
+            "node", "npm", "git", "docker", "docker-compose", "podman", "bash", "sh",
+            "curl", "wget", "ping", "ip", "ifconfig", "ss", "netstat", "dig", "nslookup",
+            "ssh", "scp", "rsync", "tmux", "screen", "env", "export", "history", "clear",
+            "dmesg", "lsusb", "lspci", "vcgencmd", "raspi-config", "crontab", "reboot"
+        )
+        return if (firstToken in knownCommands) trimmed else null
+    }
+
+    private fun activeHostLabel(): String {
+        val hosts = vault.loadHosts()
+        val active = hosts.firstOrNull { it.id == vault.activeHostId } ?: hosts.firstOrNull()
+        val name = active?.name?.takeIf { it.isNotBlank() } ?: vault.sshHost
+        return "Host: $name"
+    }
+
+    private fun defaultBrowserPath(): String {
+        val hosts = vault.loadHosts()
+        val active = hosts.firstOrNull { it.id == vault.activeHostId }
+        val custom = active?.defaultDir?.trim().orEmpty()
+        return if (custom.isNotEmpty()) custom else "/home/${vault.sshUser}"
+    }
+
+    private fun showHostLibraryDialog() {
+        val hosts = vault.loadHosts().toMutableList()
+        val labels = hosts.map { h ->
+            val mark = if (h.id == vault.activeHostId) "* " else ""
+            val tagPart = if (h.tags.isNotBlank()) " [${h.tags}]" else ""
+            "$mark${h.name} (${h.user}@${h.host}:${h.port})$tagPart"
+        }.toTypedArray()
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Host Library")
+            .setNeutralButton("+ Add Host") { _, _ -> showHostEditorDialog(null, hosts) }
+            .setNegativeButton("Close", null)
+
+        if (labels.isNotEmpty()) {
+            builder.setItems(labels) { _, which ->
+                val chosen = hosts[which]
                 AlertDialog.Builder(this)
-                    .setTitle("Enable Auto-exec?")
-                    .setMessage("Commands generated by the AI will run on the host immediately, without review.")
-                    .setPositiveButton("Enable", null)
-                    .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
-                    .setOnCancelListener { button.isChecked = false }
+                    .setTitle(chosen.name)
+                    .setItems(arrayOf("Switch & Connect", "Switch Only", "Edit", "Delete")) { _, action ->
+                        when (action) {
+                            0, 1 -> {
+                                vault.applyHostProfile(chosen)
+                                hostsButton.text = activeHostLabel()
+                                renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
+                                LogBus.system("Active host: ${chosen.name} (${chosen.user}@${chosen.host}:${chosen.port})")
+                                if (action == 0) {
+                                    val reconnect = Intent(this, SshDeckService::class.java).apply {
+                                        this.action = SshDeckService.ACTION_CONNECT
+                                    }
+                                    ContextCompat.startForegroundService(this, reconnect)
+                                }
+                            }
+                            2 -> showHostEditorDialog(chosen, hosts)
+                            3 -> {
+                                hosts.removeAt(which)
+                                vault.saveHosts(hosts)
+                                hostsButton.text = activeHostLabel()
+                                LogBus.system("Removed host ${chosen.name}.")
+                            }
+                        }
+                    }
                     .show()
             }
+        } else {
+            builder.setMessage("No saved hosts yet. Tap + Add Host to add a Pi, homelab box, VM, or workstation.")
+        }
+        builder.show()
+    }
+
+    private fun showHostEditorDialog(existing: HostProfile?, hosts: MutableList<HostProfile>) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 12)
+        }
+        val nameEt = EditText(this).apply { hint = "Label (e.g. Pi Zero W, Homelab, Mac)"; setText(existing?.name ?: "") }
+        val hostEt = EditText(this).apply { hint = "Host / IP / Tailscale name"; setText(existing?.host ?: "") }
+        val portEt = EditText(this).apply {
+            hint = "SSH Port (default 22)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText((existing?.port ?: 22).toString())
+        }
+        val userEt = EditText(this).apply { hint = "SSH User"; setText(existing?.user ?: "pi") }
+        val authEt = EditText(this).apply { hint = "Auth (password or key)"; setText(existing?.auth ?: "password") }
+        val passEt = EditText(this).apply {
+            hint = "SSH Password"
+            setText(existing?.password ?: "")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val keyEt = EditText(this).apply {
+            hint = "SSH Private Key (PEM/OpenSSH, if auth=key)"
+            setText(existing?.key ?: "")
+            minLines = 3
+        }
+        val passPhraseEt = EditText(this).apply {
+            hint = "Key Passphrase (optional)"
+            setText(existing?.passphrase ?: "")
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val dirEt = EditText(this).apply {
+            hint = "Default SFTP dir (optional, e.g. /opt/app)"
+            setText(existing?.defaultDir ?: "")
+        }
+        val tagsEt = EditText(this).apply { hint = "Tags (e.g. pi, lab, prod)"; setText(existing?.tags ?: "") }
+        listOf(nameEt, hostEt, portEt, userEt, authEt, passEt, keyEt, passPhraseEt, dirEt, tagsEt).forEach { box.addView(it) }
+
+        AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "Add Host" else "Edit Host")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Save") { _, _ ->
+                val hostVal = hostEt.text.toString().trim()
+                if (hostVal.isEmpty()) {
+                    LogBus.error("Host address is required.")
+                    return@setPositiveButton
+                }
+                val profile = HostProfile(
+                    id = existing?.id ?: UUID.randomUUID().toString(),
+                    name = nameEt.text.toString().trim().ifEmpty { hostVal },
+                    host = hostVal,
+                    port = portEt.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22,
+                    user = userEt.text.toString().trim().ifEmpty { "root" },
+                    auth = if (authEt.text.toString().trim().equals("key", true)) "key" else "password",
+                    password = passEt.text.toString(),
+                    key = keyEt.text.toString(),
+                    passphrase = passPhraseEt.text.toString(),
+                    defaultDir = dirEt.text.toString().trim(),
+                    tags = tagsEt.text.toString().trim()
+                )
+                val idx = hosts.indexOfFirst { it.id == profile.id }
+                if (idx >= 0) hosts[idx] = profile else hosts.add(profile)
+                vault.saveHosts(hosts)
+                vault.applyHostProfile(profile)
+                hostsButton.text = activeHostLabel()
+                renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
+                LogBus.ok("Saved & selected host: ${profile.name}")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+
+    private fun buildHostContext(): String {
+        val hosts = vault.loadHosts()
+        val active = hosts.firstOrNull { it.id == vault.activeHostId } ?: hosts.firstOrNull()
+        val label = active?.name?.takeIf { it.isNotBlank() } ?: vault.sshHost
+        val tags = active?.tags?.takeIf { it.isNotBlank() } ?: "none"
+        val defDir = active?.defaultDir?.takeIf { it.isNotBlank() } ?: "/home/${vault.sshUser}"
+        return "name=$label, endpoint=${vault.sshUser}@${vault.sshHost}:${vault.sshPort}, auth=${vault.sshAuth}, tags=$tags, defaultDir=$defDir, browseDir=${currentBrowsePath.ifBlank { defDir }}"
+    }
+
+    private suspend fun buildSftpContext(svc: SshDeckService, goal: String): String {
+        return try {
+            val browse = currentBrowsePath.ifBlank { defaultBrowserPath() }
+            val roots = listOf(browse, "/home/${vault.sshUser}", "/var/log").distinct()
+            val sb = StringBuilder()
+            for (dir in roots) {
+                val entries = svc.listDir(dir)
+                    .filter { it.name != "." && it.name != ".." }
+                    .sortedWith(compareBy<RemoteEntry> { !it.isDirectory }.thenBy { it.name })
+                    .take(25)
+                if (entries.isNotEmpty()) {
+                    sb.append(dir).append(": ")
+                    sb.append(entries.joinToString(", ") { e ->
+                        if (e.isDirectory) "${e.name}/" else "${e.name}(${e.size}B)"
+                    })
+                    sb.append("\n")
+                }
+            }
+            val recentLogs = LogBus.snapshot().takeLast(12).joinToString(" | ") { LogBus.format(it) }
+            if (recentLogs.isNotBlank()) {
+                sb.append("recent_deck_logs: ").append(recentLogs.takeLast(1200)).append("\n")
+            }
+            if (goal.lowercase().contains("log")) {
+                val syslog = svc.readFile("/var/log/syslog", maxBytes = 8192L)
+                if (!syslog.startsWith("Not connected.") && !syslog.startsWith("File too large")) {
+                    sb.append("syslog_tail: ").append(syslog.takeLast(1200).replace("\n", " | ")).append("\n")
+                }
+            }
+            sb.toString().trim()
+        } catch (_: Exception) {
+            ""
         }
     }
 
-    // ---------- agent loop ----------
 
-    private fun setAgentRunning(running: Boolean) {
-        btnAgentStart.isEnabled = !running
-        btnAgentStop.isEnabled = running
+    private fun showMaxStepsDialog() {
+        val presets = arrayOf("4", "8", "12", "20", "30", "50", "Custom…")
+        val current = vault.maxSteps
+        AlertDialog.Builder(this)
+            .setTitle("Agent Max Steps (current: $current)")
+            .setItems(presets) { _, which ->
+                if (which < presets.size - 1) {
+                    val chosen = presets[which].toInt()
+                    vault.maxSteps = chosen
+                    stepsButton?.text = "Steps: ${vault.maxSteps}"
+                    LogBus.system("Agent max steps set to ${vault.maxSteps}.")
+                } else {
+                    val input = EditText(this).apply {
+                        inputType = InputType.TYPE_CLASS_NUMBER
+                        setText(vault.maxSteps.toString())
+                        hint = "1 - 200"
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Custom Max Steps")
+                        .setView(input)
+                        .setPositiveButton("Set") { _, _ ->
+                            val parsed = input.text.toString().trim().toIntOrNull()
+                            if (parsed != null && parsed >= 1) {
+                                vault.maxSteps = parsed.coerceIn(1, 200)
+                                stepsButton?.text = "Steps: ${vault.maxSteps}"
+                                LogBus.system("Agent max steps set to ${vault.maxSteps}.")
+                            } else {
+                                LogBus.error("Enter a valid step count (1-200).")
+                            }
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+
+    private fun needsAskpass(res: ExecResult): Boolean {
+        if (res.exitCode == 0) return false
+        val low = res.output.lowercase()
+        return low.contains("sudo: a password is required") ||
+            low.contains("sudo: no tty present") ||
+            low.contains("password:") ||
+            low.contains("passphrase") ||
+            low.contains("askpass")
+    }
+
+    private suspend fun promptAskpass(promptText: String): String? = suspendCancellableCoroutine { cont ->
+        val input = EditText(this).apply {
+            hint = "Enter sudo / askpass secret"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("SSH_ASKPASS Prompt")
+            .setMessage(promptText)
+            .setView(input)
+            .setPositiveButton("Send") { _, _ ->
+                if (cont.isActive) cont.resume(input.text.toString())
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                if (cont.isActive) cont.resume(null)
+            }
+            .setOnCancelListener {
+                if (cont.isActive) cont.resume(null)
+            }
+            .create()
+        cont.invokeOnCancellation { dialog.dismiss() }
+        dialog.show()
+    }
+
+    private suspend fun execCommandWithAskpass(svc: SshDeckService, command: String): ExecResult {
+        var res = svc.exec(command)
+        if (!vault.askpassEnabled || !needsAskpass(res)) return res
+
+        var secret = sessionAskpassSecret
+        if (secret.isNullOrEmpty()) {
+            secret = promptAskpass("Command requested authentication:\n$command")
+            if (secret.isNullOrEmpty()) return res
+            sessionAskpassSecret = secret
+        }
+
+        res = svc.execWithAskpass(command, secret)
+        if (needsAskpass(res)) {
+            sessionAskpassSecret = null
+            val retrySecret = promptAskpass("Previous secret was rejected. Retry for:\n$command")
+            if (!retrySecret.isNullOrEmpty()) {
+                sessionAskpassSecret = retrySecret
+                res = svc.execWithAskpass(command, retrySecret)
+            }
+        }
+        return res
     }
 
     private suspend fun confirmCommand(command: String): Boolean = suspendCancellableCoroutine { cont ->
         val dialog = AlertDialog.Builder(this)
-            .setTitle("Run this command on the host?")
+            .setTitle("Approve SSH command")
             .setMessage(command)
-            .setPositiveButton("Run") { _, _ -> if (cont.isActive) cont.resume(true) }
-            .setNegativeButton("Skip") { _, _ -> if (cont.isActive) cont.resume(false) }
-            .setOnCancelListener { if (cont.isActive) cont.resume(false) }
+            .setPositiveButton("Run") { _, _ ->
+                if (cont.isActive) cont.resume(true)
+            }
+            .setNegativeButton("Skip") { _, _ ->
+                if (cont.isActive) cont.resume(false)
+            }
+            .setOnCancelListener {
+                if (cont.isActive) cont.resume(false)
+            }
             .create()
-        cont.invokeOnCancellation { runOnUiThread { dialog.dismiss() } }
+        cont.invokeOnCancellation { dialog.dismiss() }
         dialog.show()
     }
 
-    private fun wireAgent() {
-        btnAgentStart.setOnClickListener {
-            if (agentJob?.isActive == true) {
-                LogBus.system("An agent run is already in progress.")
-                return@setOnClickListener
-            }
-            val goal = etAgentGoal.text.toString().trim()
-            if (goal.isEmpty()) {
-                LogBus.error("Write a goal for the agent first.")
-                return@setOnClickListener
-            }
-            val s = connectedService() ?: return@setOnClickListener
-            val steps = (etMaxSteps.text.toString().trim().toIntOrNull() ?: vault.maxSteps).coerceIn(1, 20)
-            vault.maxSteps = steps
-            vault.confirmSteps = swConfirm.isChecked
-            val handle = AgentHandle()
-            agentHandle = handle
-            setAgentRunning(true)
-            LogBus.user("Agent goal: $goal")
-            agentJob = lifecycleScope.launch {
-                try {
-                    val context = if (swUseSkills.isChecked) skills.consult(goal) else ""
-                    gemini.runAgent(
-                        goal,
-                        steps,
-                        context,
-                        handle,
-                        approve = { command -> if (swConfirm.isChecked) confirmCommand(command) else true },
-                        execute = { command -> s.exec(command, 120) { line -> LogBus.system(line) } }
-                    )
-                } catch (e: CancellationException) {
-                    LogBus.system("Agent cancelled.")
-                    throw e
-                } catch (e: Exception) {
-                    LogBus.error("Agent error: " + e.message)
-                } finally {
-                    setAgentRunning(false)
+
+    private fun showSnippetsDialog() {
+        val items = vault.loadSnippets().toMutableList()
+        val labels = items.map { "${it.name} (${it.content.length} chars)" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Snippets & Scripts")
+            .setNeutralButton("+ New") { _, _ -> showSnippetEditorDialog(null, items) }
+            .setNegativeButton("Close", null)
+            .apply {
+                if (labels.isNotEmpty()) {
+                    setItems(labels) { _, which ->
+                        val snip = items[which]
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle(snip.name)
+                            .setItems(arrayOf("Run on Host", "Load into Editor", "Edit", "Delete")) { _, act ->
+                                when (act) {
+                                    0 -> {
+                                        val svc = service
+                                        if (svc == null || svc.state.value != ConnectionState.CONNECTED) {
+                                            LogBus.error("Connect over SSH first.")
+                                        } else {
+                                            LogBus.user("[snippet:${snip.name}]")
+                                            switchTab(Tab.RUN)
+                                            lifecycleScope.launch {
+                                                val res = execCommandWithAskpass(svc, snip.content)
+                                                if (res.output.isNotBlank()) {
+                                                    if (res.exitCode == 0) LogBus.ok(res.output) else LogBus.error(res.output)
+                                                }
+                                                LogBus.system("exit=${res.exitCode ?: "unknown"}")
+                                            }
+                                        }
+                                    }
+                                    1 -> {
+                                        fileEditorView.setText(snip.content)
+                                        switchTab(Tab.FILES)
+                                        LogBus.system("Loaded snippet ${snip.name} into File Editor.")
+                                    }
+                                    2 -> showSnippetEditorDialog(snip, items)
+                                    3 -> {
+                                        items.removeAt(which)
+                                        vault.saveSnippets(items)
+                                        LogBus.system("Deleted snippet ${snip.name}.")
+                                    }
+                                }
+                            }
+                            .show()
+                    }
+                } else {
+                    setMessage("No snippets or scripts saved yet. Tap + New to store reusable commands or scripts.")
                 }
             }
+            .show()
+    }
+
+    private fun showSnippetEditorDialog(existing: Snippet?, items: MutableList<Snippet>) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 12)
         }
-        btnAgentStop.setOnClickListener {
-            agentHandle?.stop()
-            agentJob?.cancel()
-            LogBus.system("Stop requested.")
+        val nameEt = EditText(this).apply { hint = "Name (e.g. tail-logs, deploy)"; setText(existing?.name ?: "") }
+        val bodyEt = EditText(this).apply {
+            hint = "Command or script body"
+            setText(existing?.content ?: "")
+            typeface = Typeface.MONOSPACE
+            minLines = 6
         }
+        box.addView(nameEt)
+        box.addView(bodyEt)
+        AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "New Snippet / Script" else "Edit Snippet")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val n = nameEt.text.toString().trim().ifEmpty { "snippet" }
+                val c = bodyEt.text.toString()
+                val updated = Snippet(n, c)
+                val idx = items.indexOfFirst { it.name == existing?.name }
+                if (idx >= 0) items[idx] = updated else items.add(updated)
+                vault.saveSnippets(items)
+                LogBus.ok("Saved snippet $n.")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
-    // ---------- scratchpad & script library ----------
-
-    private fun showScratch(show: Boolean) {
-        scratchPanel.visibility = if (show) View.VISIBLE else View.GONE
-        btnToggleScratch.text = if (show) "Hide" else "Show"
-    }
-
-    private fun row(): LinearLayout {
-        val layout = LinearLayout(this)
-        layout.orientation = LinearLayout.HORIZONTAL
-        layout.gravity = Gravity.CENTER_VERTICAL
-        val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        params.topMargin = dp(4)
-        layout.layoutParams = params
-        return layout
-    }
-
-    private fun nameView(label: String, onClick: () -> Unit): TextView {
-        val view = TextView(this)
-        view.text = label
-        view.setTextColor(ACCENT)
-        view.textSize = 13f
-        view.typeface = Typeface.MONOSPACE
-        view.setPadding(dp(4), dp(8), dp(4), dp(8))
-        view.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        view.setOnClickListener { onClick() }
-        return view
-    }
-
-    private fun smallButton(label: String, onClick: () -> Unit): Button {
-        val button = Button(this)
-        button.text = label
-        styleButton(button)
-        val params = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        params.marginStart = dp(4)
-        button.layoutParams = params
-        button.setOnClickListener { onClick() }
-        return button
-    }
-
-    private fun renderSnippets() {
-        snipList.removeAllViews()
-        for (snippet in snippets) {
-            val line = row()
-            line.addView(nameView(snippet.name) {
-                etScratch.setText(snippet.content)
-                etSnipName.setText(snippet.name)
-                showScratch(true)
-                LogBus.system("Loaded \"" + snippet.name + "\" into the scratchpad.")
-            })
-            line.addView(smallButton("Run") { runScript(snippet.content, snippet.name) })
-            line.addView(smallButton("Del") {
-                snippets.remove(snippet)
-                vault.saveSnippets(snippets)
-                renderSnippets()
-            })
-            snipList.addView(line)
-        }
-    }
-
-    private fun saveCurrentAsSnippet() {
-        val body = etScratch.text.toString()
-        if (body.isBlank()) {
-            LogBus.error("The scratchpad is empty.")
+    private fun showSkillsDialog() {
+        if (!skillSync.isConfigured()) {
+            LogBus.error("Set Skill Repo (owner/repo) in Settings first.")
             return
         }
-        val typed = etSnipName.text.toString().trim()
-        val name = if (typed.isEmpty()) "snippet-" + (snippets.size + 1) else typed
-        val index = snippets.indexOfFirst { it.name == name }
-        if (index >= 0) snippets[index] = Snippet(name, body) else snippets.add(Snippet(name, body))
-        vault.saveSnippets(snippets)
-        renderSnippets()
-        LogBus.ok("Saved \"$name\" to the script library.")
-    }
-
-    private fun wireScratchAndLibrary() {
-        etScratch.doAfterTextChanged { text ->
-            val snapshot = text?.toString().orEmpty()
-            scratchSaveJob?.cancel()
-            scratchSaveJob = lifecycleScope.launch {
-                delay(600)
-                vault.scratchpad = snapshot
-            }
-        }
-        btnToggleScratch.setOnClickListener { showScratch(scratchPanel.visibility != View.VISIBLE) }
-        btnScratchRun.setOnClickListener { runScript(etScratch.text.toString(), "scratchpad") }
-        btnScratchClear.setOnClickListener { etScratch.setText("") }
-        btnScratchToLib.setOnClickListener { saveCurrentAsSnippet() }
-        btnSnipSave.setOnClickListener { saveCurrentAsSnippet() }
-        btnPasteRun.setOnClickListener {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-            if (text.isBlank()) {
-                LogBus.error("The clipboard is empty.")
-                return@setOnClickListener
-            }
-            AlertDialog.Builder(this)
-                .setTitle("Run the clipboard on the host?")
-                .setMessage(text.take(600) + if (text.length > 600) "\n…" else "")
-                .setPositiveButton("Paste & Run") { _, _ ->
-                    etScratch.setText(text)
-                    showScratch(true)
-                    runScript(text, "clipboard")
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-    }
-
-    // ---------- GitHub skills ----------
-
-    private fun promptText(title: String, hint: String, initial: String, onOk: (String) -> Unit) {
-        val input = EditText(this)
-        input.hint = hint
-        input.setText(initial)
-        input.setSingleLine(true)
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(input)
-            .setPositiveButton("OK") { _, _ ->
-                val value = input.text.toString().trim()
-                if (value.isNotEmpty()) onOk(value)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun renderSkills(list: List<Skill>) {
-        skillList.removeAllViews()
-        for (skill in list) {
-            val line = row()
-            line.addView(nameView(skill.name) { openSkill(skill) })
-            skillList.addView(line)
-        }
-    }
-
-    private fun openSkill(skill: Skill) {
         lifecycleScope.launch {
             try {
-                val body = skills.read(skill)
+                val skills = withContext(Dispatchers.IO) { skillSync.list(force = true) }
+                val labels = skills.map { it.name }.toTypedArray()
                 AlertDialog.Builder(this@MainActivity)
-                    .setTitle(skill.name)
-                    .setMessage(body.take(4000))
-                    .setPositiveButton("Load into scratchpad") { _, _ ->
-                        etScratch.setText(body)
-                        showScratch(true)
+                    .setTitle("GitHub Skills (${vault.skillRepo})")
+                    .setNeutralButton("+ Save Scratchpad") { _, _ ->
+                        val nameInput = EditText(this@MainActivity).apply { hint = "skill-name.md" }
+                        AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Publish Skill to GitHub")
+                            .setView(nameInput)
+                            .setPositiveButton("Publish") { _, _ ->
+                                val n = nameInput.text.toString().trim()
+                                val content = fileEditorView.text.toString().ifBlank { vault.scratchpad }
+                                lifecycleScope.launch {
+                                    try {
+                                        val created = withContext(Dispatchers.IO) { skillSync.create(n, content) }
+                                        LogBus.ok("Published skill ${created.path}")
+                                    } catch (e: Exception) {
+                                        LogBus.error("Skill publish failed: ${e.message}")
+                                    }
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
                     }
                     .setNegativeButton("Close", null)
-                    .show()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                LogBus.error("Could not open skill: " + e.message)
-            }
-        }
-    }
-
-    private fun wireSkills() {
-        swUseSkills.setOnCheckedChangeListener { _, checked -> vault.useSkills = checked }
-        btnSkillsRefresh.setOnClickListener {
-            applySkillFields()
-            LogBus.system("Loading skills…")
-            lifecycleScope.launch {
-                try {
-                    val list = skills.list(true)
-                    skillCache = list
-                    renderSkills(list)
-                    LogBus.ok(list.size.toString() + " skill(s) in " + vault.skillRepo + "/" + vault.skillFolder)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    LogBus.error("Skills: " + e.message)
-                }
-            }
-        }
-        btnSkillSave.setOnClickListener {
-            val body = etScratch.text.toString()
-            if (body.isBlank()) {
-                LogBus.error("The scratchpad is empty: write the skill there first.")
-                return@setOnClickListener
-            }
-            applySkillFields()
-            val suggestion = etSnipName.text.toString().trim().ifEmpty { "new-skill" }
-            promptText("Save scratchpad as a skill", "file name (e.g. restart-service.md)", suggestion) { name ->
-                lifecycleScope.launch {
-                    try {
-                        val created = skills.create(name, body)
-                        LogBus.ok("Saved skill " + created.name + " to GitHub.")
-                        skillCache = skills.list(true)
-                        renderSkills(skillCache)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        LogBus.error("Could not save the skill: " + e.message)
-                    }
-                }
-            }
-        }
-    }
-
-    // ---------- files ----------
-
-    private fun renderFiles(listing: DirListing) {
-        fileList.removeAllViews()
-        for (entry in listing.entries) {
-            val line = row()
-            val label = if (entry.isDir) "▸ " + entry.name + "/" else "  " + entry.name
-            val view = nameView(label) {
-                if (entry.isDir) loadDir(entry.path) else openFile(entry.path)
-            }
-            view.setOnLongClickListener {
-                confirmDelete(entry.path, entry.isDir)
-                true
-            }
-            line.addView(view)
-            fileList.addView(line)
-        }
-        if (listing.entries.isEmpty()) {
-            val empty = TextView(this)
-            empty.text = "(empty folder)"
-            empty.setTextColor(HINT)
-            empty.setPadding(dp(4), dp(8), dp(4), dp(8))
-            fileList.addView(empty)
-        }
-    }
-
-    private fun loadDir(path: String) {
-        val s = connectedService() ?: return
-        lifecycleScope.launch {
-            try {
-                val listing = s.listDir(path)
-                currentDir = listing.path
-                etPath.setText(listing.path)
-                tvDir.text = listing.path + "  (long-press an entry to delete it)"
-                renderFiles(listing)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                LogBus.error("List failed: " + e.message)
-            }
-        }
-    }
-
-    private fun openFile(path: String) {
-        val s = connectedService() ?: return
-        lifecycleScope.launch {
-            try {
-                val text = s.readFile(path)
-                openFilePath = path
-                tvOpenFile.text = path
-                etFileContent.setText(text)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                LogBus.error("Open failed: " + e.message)
-            }
-        }
-    }
-
-    private fun closeFile() {
-        openFilePath = null
-        tvOpenFile.text = "No file open"
-        etFileContent.setText("")
-    }
-
-    private fun confirmDelete(path: String, isDir: Boolean) {
-        AlertDialog.Builder(this)
-            .setTitle(if (isDir) "Delete this empty folder?" else "Delete this file?")
-            .setMessage(path)
-            .setPositiveButton("Delete") { _, _ ->
-                val s = connectedService()
-                if (s != null) {
-                    lifecycleScope.launch {
-                        try {
-                            s.deletePath(path, isDir)
-                            LogBus.ok("Deleted $path")
-                            if (openFilePath == path) closeFile()
-                            loadDir(currentDir)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            LogBus.error("Delete failed: " + e.message)
+                    .apply {
+                        if (labels.isNotEmpty()) {
+                            setItems(labels) { _, which ->
+                                val sk = skills[which]
+                                lifecycleScope.launch {
+                                    try {
+                                        val body = withContext(Dispatchers.IO) { skillSync.read(sk) }
+                                        AlertDialog.Builder(this@MainActivity)
+                                            .setTitle(sk.name)
+                                            .setMessage(body.take(2500))
+                                            .setPositiveButton("Use in Editor") { _, _ ->
+                                                fileEditorView.setText(body)
+                                                switchTab(Tab.FILES)
+                                            }
+                                            .setNegativeButton("Close", null)
+                                            .show()
+                                    } catch (e: Exception) {
+                                        LogBus.error("Skill read failed: ${e.message}")
+                                    }
+                                }
+                            }
+                        } else {
+                            setMessage("No markdown/text skills found in ${vault.skillFolder}.")
                         }
                     }
+                    .show()
+            } catch (e: Exception) {
+                LogBus.error("Skills list failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun showSettingsDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 12)
+        }
+        val hostEt = EditText(this).apply { hint = "SSH Host"; setText(vault.sshHost) }
+        val userEt = EditText(this).apply { hint = "SSH User"; setText(vault.sshUser) }
+        val passEt = EditText(this).apply {
+            hint = "SSH Password"
+            setText(vault.sshPassword)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val geminiEt = EditText(this).apply {
+            hint = "Gemini API Key"
+            setText(vault.geminiKey)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val repoEt = EditText(this).apply { hint = "Skill Repo (owner/repo)"; setText(vault.skillRepo) }
+        val patEt = EditText(this).apply {
+            hint = "GitHub PAT"
+            setText(vault.githubPat)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val askpassCb = CheckBox(this).apply {
+            text = "SSH_ASKPASS prompt for sudo/auth"
+            isChecked = vault.askpassEnabled
+        }
+        val confirmCb = CheckBox(this).apply {
+            text = "Confirm agent steps"
+            isChecked = vault.confirmSteps
+        }
+        val keepAliveCb = CheckBox(this).apply {
+            text = "Keep-Alive wake lock"
+            isChecked = vault.keepAlive
+        }
+        val maxStepsEt = EditText(this).apply {
+            hint = "Agent Max Steps (1-200)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(vault.maxSteps.toString())
+        }
+        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, maxStepsEt, askpassCb, confirmCb, keepAliveCb).forEach { box.addView(it) }
+
+        val scroll = ScrollView(this).apply { addView(box) }
+        AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setView(scroll)
+            .setPositiveButton("Save") { _, _ ->
+                vault.sshHost = hostEt.text.toString()
+                vault.sshUser = userEt.text.toString()
+                vault.sshPassword = passEt.text.toString()
+                vault.geminiKey = geminiEt.text.toString()
+                vault.skillRepo = repoEt.text.toString()
+                vault.githubPat = patEt.text.toString()
+                val parsedSteps = maxStepsEt.text.toString().trim().toIntOrNull()
+                if (parsedSteps != null && parsedSteps >= 1) {
+                    vault.maxSteps = parsedSteps.coerceIn(1, 200)
+                    stepsButton?.text = "Steps: ${vault.maxSteps}"
                 }
+                vault.askpassEnabled = askpassCb.isChecked
+                vault.confirmSteps = confirmCb.isChecked
+                vault.keepAlive = keepAliveCb.isChecked
+                vault.syncActiveHostFromSettings()
+                renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
+                LogBus.system("Settings saved.")
             }
             .setNegativeButton("Cancel", null)
             .show()
-    }
-
-    private fun joinPath(dir: String, name: String): String {
-        val base = if (dir.isEmpty()) "." else dir
-        return if (base.endsWith("/")) base + name else "$base/$name"
-    }
-
-    private fun wireFiles() {
-        btnPathGo.setOnClickListener { loadDir(etPath.text.toString().trim().ifEmpty { "." }) }
-        btnRefreshDir.setOnClickListener { loadDir(if (currentDir.isEmpty()) "." else currentDir) }
-        btnUp.setOnClickListener {
-            if (currentDir.isEmpty() || currentDir == "/") return@setOnClickListener
-            val parent = currentDir.trimEnd('/').substringBeforeLast('/', "")
-            loadDir(if (parent.isEmpty()) "/" else parent)
-        }
-        btnNewFile.setOnClickListener {
-            if (connectedService() == null) return@setOnClickListener
-            promptText("New file", "file name", "") { name ->
-                val s = connectedService()
-                if (s != null) {
-                    lifecycleScope.launch {
-                        try {
-                            val path = joinPath(currentDir, name)
-                            s.writeFile(path, "")
-                            LogBus.ok("Created $path")
-                            loadDir(currentDir)
-                            openFile(path)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            LogBus.error("Create failed: " + e.message)
-                        }
-                    }
-                }
-            }
-        }
-        btnNewDir.setOnClickListener {
-            if (connectedService() == null) return@setOnClickListener
-            promptText("New folder", "folder name", "") { name ->
-                val s = connectedService()
-                if (s != null) {
-                    lifecycleScope.launch {
-                        try {
-                            s.makeDir(joinPath(currentDir, name))
-                            LogBus.ok("Created folder $name")
-                            loadDir(currentDir)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            LogBus.error("mkdir failed: " + e.message)
-                        }
-                    }
-                }
-            }
-        }
-        btnFileSave.setOnClickListener {
-            val path = openFilePath
-            if (path == null) {
-                LogBus.error("Open a file first.")
-                return@setOnClickListener
-            }
-            val s = connectedService() ?: return@setOnClickListener
-            val text = etFileContent.text.toString()
-            lifecycleScope.launch {
-                try {
-                    s.writeFile(path, text)
-                    LogBus.ok("Saved $path")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    LogBus.error("Save failed: " + e.message)
-                }
-            }
-        }
-        btnFileDelete.setOnClickListener {
-            val path = openFilePath
-            if (path == null) {
-                LogBus.error("Open a file first.")
-                return@setOnClickListener
-            }
-            confirmDelete(path, false)
-        }
-        btnFileClose.setOnClickListener { closeFile() }
-    }
-
-    companion object {
-        private val BG = Color.parseColor("#070A0E")
-        private val FIELD = Color.parseColor("#101826")
-        private val BUTTON_BG = Color.parseColor("#172033")
-        private val TAB_ACTIVE = Color.parseColor("#1E3A5F")
-        private val CHIP_BG = Color.parseColor("#111827")
-        private val TEXT = Color.parseColor("#D6DEEB")
-        private val HINT = Color.parseColor("#5B6B82")
-        private val ACCENT = Color.parseColor("#38BDF8")
-        private val SLATE = Color.parseColor("#94A3B8")
-        private val OK_COLOR = Color.parseColor("#34D399")
-        private val WARN_COLOR = Color.parseColor("#FBBF24")
-        private val ERROR_COLOR = Color.parseColor("#F87171")
     }
 }
