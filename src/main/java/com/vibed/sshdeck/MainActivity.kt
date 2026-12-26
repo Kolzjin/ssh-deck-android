@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -15,7 +16,10 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.Spinner
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.HorizontalScrollView
@@ -76,6 +80,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logsTabView: View
     private lateinit var configTabView: View
     private lateinit var libraryListContainer: LinearLayout
+    private lateinit var builderLogBox: EditText
+    private lateinit var builderAiPromptBox: EditText
+    private lateinit var builderKindSpinner: Spinner
+    private lateinit var builderAiAssistedCb: CheckBox
+    private lateinit var builderNameBox: EditText
     private var editingGitHubSkill: Skill? = null
     private var browsingRepoMode: Boolean = false
     private val tabButtons = HashMap<Tab, Button>()
@@ -181,6 +190,22 @@ class MainActivity : AppCompatActivity() {
         d.cornerRadius = radiusDp * resources.displayMetrics.density
         d.setStroke((1f * resources.displayMetrics.density).toInt().coerceAtLeast(1), stroke)
         return d
+    }
+
+    private fun activeButtonDrawable(selected: Boolean = true): GradientDrawable {
+        val d = GradientDrawable()
+        d.setColor(0xFF151C26.toInt())
+        d.cornerRadius = 8f * resources.displayMetrics.density
+        d.setStroke(
+            (2f * resources.displayMetrics.density).toInt().coerceAtLeast(2),
+            if (selected) accentColor else borderColor
+        )
+        return d
+    }
+
+    private fun styleActionButton(btn: Button, active: Boolean = true) {
+        btn.background = activeButtonDrawable(active)
+        btn.setTextColor(if (active) accentColor else fgColor)
     }
 
     private fun pillDrawable(dotActive: Boolean): GradientDrawable {
@@ -398,17 +423,8 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             setOnClickListener { showMaxStepsDialog() }
         }
-        val stopBtn = Button(this).apply {
-            text = "Stop"
-            isAllCaps = false
-            textSize = 12f
-            setOnClickListener {
-                agentHandle?.stop()
-                agentJob?.cancel()
-            }
-        }
+        styleActionButton(stepsButton!!, active = false)
         modeBar.addView(stepsButton)
-        modeBar.addView(stopBtn)
         modeScroll.addView(modeBar)
         col.addView(modeScroll)
 
@@ -477,30 +493,29 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = 12 }
         }
-        val pathHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
         val pathTitle = TextView(this).apply {
             text = "Path"
             setTextColor(fgColor)
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(0, 0, 0, 6)
         }
-        val gitStatusBtn = Button(this).apply {
-            text = "Git Status"
-            isAllCaps = false
-            textSize = 11f
-            setOnClickListener { runGitAction("status -sb") }
+        pathCard.addView(pathTitle)
+
+        val gitBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 6)
         }
         val repoBtn = Button(this).apply {
-            text = "Repo"
+            text = "Local"
             isAllCaps = false
             textSize = 11f
+            styleActionButton(this, active = true)
             setOnClickListener {
                 browsingRepoMode = !browsingRepoMode
-                text = if (browsingRepoMode) "SFTP" else "Repo"
+                text = if (browsingRepoMode) "Git" else "Local"
+                styleActionButton(this, active = true)
                 if (browsingRepoMode) loadGitHubRepoInFiles() else loadFilesDirectory(currentBrowsePath.ifBlank { defaultBrowserPath() })
             }
         }
@@ -508,13 +523,20 @@ class MainActivity : AppCompatActivity() {
             text = "Git Pull"
             isAllCaps = false
             textSize = 11f
+            styleActionButton(this, active = false)
             setOnClickListener { runGitAction("pull") }
         }
-        pathHeader.addView(pathTitle)
-        pathHeader.addView(repoBtn)
-        pathHeader.addView(gitStatusBtn)
-        pathHeader.addView(gitPullBtn)
-        pathCard.addView(pathHeader)
+        val gitPushBtn = Button(this).apply {
+            text = "Git Push"
+            isAllCaps = false
+            textSize = 11f
+            styleActionButton(this, active = false)
+            setOnClickListener { runGitAction("push") }
+        }
+        gitBar.addView(repoBtn)
+        gitBar.addView(gitPullBtn)
+        gitBar.addView(gitPushBtn)
+        pathCard.addView(gitBar)
 
         val crumbScroll = HorizontalScrollView(this).apply { setPadding(0, 8, 0, 8) }
         breadcrumbBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -666,19 +688,9 @@ class MainActivity : AppCompatActivity() {
         }
         card.addView(title)
         card.addView(configSummaryView)
-        val snippetsBtn = Button(this).apply {
-            text = "Snippets & Scripts"
-            isAllCaps = false
-            setOnClickListener { showSnippetsDialog() }
-        }
-        val skillsBtn = Button(this).apply {
-            text = "GitHub Skills Library"
-            isAllCaps = false
-            setOnClickListener { showSkillsDialog() }
-        }
+        styleActionButton(hostsBtn, active = true)
+        styleActionButton(settingsBtn, active = false)
         card.addView(hostsBtn)
-        card.addView(snippetsBtn)
-        card.addView(skillsBtn)
         card.addView(settingsBtn)
         col.addView(card)
         scroll.addView(col)
@@ -948,6 +960,12 @@ class MainActivity : AppCompatActivity() {
         val text = inputBox.text?.toString()?.trim().orEmpty()
         if (text.isEmpty()) return
         inputBox.text?.clear()
+        if (text.equals("STOP", ignoreCase = true)) {
+            agentHandle?.stop()
+            agentJob?.cancel()
+            LogBus.system("STOP requested — halting agent.")
+            return
+        }
         LogBus.user(text)
 
         val svc = service
@@ -1352,27 +1370,128 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = 10 }
         }
         val aiNewBtn = Button(this).apply {
-            text = "+ AI Script / Skill"
+            text = "AI Script / Skill"
             isAllCaps = false
             textSize = 12f
-            setOnClickListener { showAiArtifactDialog("script", "", "") }
+            styleActionButton(this, active = true)
+            setOnClickListener {
+                builderLogBox.requestFocus()
+                LogBus.system("Builder ready: edit directly in log box or prompt AI below.")
+            }
         }
-        val snippetsBtn = Button(this).apply {
-            text = "Snippets"
+        val hostLibBtn = Button(this).apply {
+            text = "Host Library"
             isAllCaps = false
             textSize = 12f
-            setOnClickListener { showSnippetsDialog() }
-        }
-        val skillsBtn = Button(this).apply {
-            text = "Skills Repo"
-            isAllCaps = false
-            textSize = 12f
-            setOnClickListener { showSkillsDialog() }
+            styleActionButton(this, active = false)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = 8 }
+            setOnClickListener { showHostLibraryDialog() }
         }
         bar.addView(aiNewBtn)
-        bar.addView(snippetsBtn)
-        bar.addView(skillsBtn)
+        bar.addView(hostLibBtn)
         col.addView(bar)
+
+        val builderCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardDrawable()
+            setPadding(12, 12, 12, 12)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 10 }
+        }
+
+        val optRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, 8)
+        }
+        builderKindSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("script", "snippet", "skill")
+            )
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        builderAiAssistedCb = CheckBox(this).apply {
+            text = "AI assisted"
+            setTextColor(fgColor)
+            isChecked = true
+        }
+        optRow.addView(builderKindSpinner)
+        optRow.addView(builderAiAssistedCb)
+        builderCard.addView(optRow)
+
+        builderNameBox = EditText(this).apply {
+            hint = "Name (e.g. disk-check.sh or docker-logs.md)"
+            setHintTextColor(mutedColor)
+            setTextColor(fgColor)
+            setBackgroundColor(0xFF0E131B.toInt())
+            setPadding(10, 8, 10, 8)
+            textSize = 12f
+        }
+        builderCard.addView(builderNameBox)
+
+        builderLogBox = EditText(this).apply {
+            hint = "Terminal / draft box (write directly here)…"
+            setHintTextColor(mutedColor)
+            setTextColor(fgColor)
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            minLines = 7
+            gravity = Gravity.TOP or Gravity.START
+            setBackgroundColor(0xFF0E131B.toInt())
+            setPadding(10, 10, 10, 10)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 6 }
+        }
+        builderCard.addView(builderLogBox)
+
+        val aiPromptRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 8, 0, 0)
+        }
+        builderAiPromptBox = EditText(this).apply {
+            hint = "Speak to AI to draft or refine…"
+            setHintTextColor(mutedColor)
+            setTextColor(fgColor)
+            textSize = 12f
+            setBackgroundColor(0xFF0E131B.toInt())
+            setPadding(10, 8, 10, 8)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = 8
+            }
+        }
+        val aiSendBtn = Button(this).apply {
+            text = "AI"
+            isAllCaps = false
+            textSize = 12f
+            styleActionButton(this, active = true)
+            setOnClickListener { runInlineBuilderAi() }
+        }
+        val saveBtn = Button(this).apply {
+            text = "Save"
+            isAllCaps = false
+            textSize = 12f
+            styleActionButton(this, active = true)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = 6 }
+            setOnClickListener { saveInlineBuilderArtifact() }
+        }
+        aiPromptRow.addView(builderAiPromptBox)
+        aiPromptRow.addView(aiSendBtn)
+        aiPromptRow.addView(saveBtn)
+        builderCard.addView(aiPromptRow)
+        col.addView(builderCard)
 
         libraryListContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1382,6 +1501,66 @@ class MainActivity : AppCompatActivity() {
         col.addView(libraryListContainer)
         scroll.addView(col)
         return scroll
+    }
+
+    private fun runInlineBuilderAi() {
+        val kind = builderKindSpinner.selectedItem?.toString() ?: "script"
+        val name = builderNameBox.text.toString().trim().ifEmpty { "untitled" }
+        val prompt = builderAiPromptBox.text.toString().trim()
+        val cur = builderLogBox.text.toString()
+        if (!builderAiAssistedCb.isChecked) {
+            LogBus.system("AI assisted is OFF — edit directly in the box above.")
+            return
+        }
+        lifecycleScope.launch {
+            try {
+                val draft = withContext(Dispatchers.IO) {
+                    val skillCtx = if (vault.useSkills) skillSync.consult(prompt.ifBlank { name }) else ""
+                    gemini.draftOrRefineArtifact(kind, name, prompt, cur, buildHostContext(), skillCtx)
+                }
+                builderLogBox.setText(draft)
+                LogBus.ok("AI updated $kind draft '$name'.")
+            } catch (e: Exception) {
+                LogBus.error("AI draft failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun saveInlineBuilderArtifact() {
+        val kind = builderKindSpinner.selectedItem?.toString() ?: "script"
+        val name = builderNameBox.text.toString().trim().ifEmpty { "untitled" }
+        val content = builderLogBox.text.toString()
+        if (kind == "skill") {
+            if (!skillSync.isConfigured()) {
+                LogBus.error("Set Skill Repo in Settings to push skills.")
+                return
+            }
+            lifecycleScope.launch {
+                try {
+                    val created = withContext(Dispatchers.IO) { skillSync.create(name, content) }
+                    LogBus.ok("Pushed skill ${created.path} to GitHub.")
+                } catch (e: Exception) {
+                    LogBus.error("Skill push failed: ${e.message}")
+                }
+            }
+        } else {
+            val items = vault.loadSnippets().toMutableList()
+            val idx = items.indexOfFirst { it.name == name }
+            if (idx >= 0) items[idx] = Snippet(name, content) else items.add(Snippet(name, content))
+            vault.saveSnippets(items)
+            LogBus.ok("Saved $kind '$name' locally.")
+            if (skillSync.isConfigured() && vault.githubPat.isNotBlank()) {
+                lifecycleScope.launch {
+                    try {
+                        val synced = withContext(Dispatchers.IO) { skillSync.writeLibraryItem(name, content) }
+                        LogBus.ok("Synced library item to ${synced.path}")
+                    } catch (e: Exception) {
+                        LogBus.error("Library git sync failed: ${e.message}")
+                    }
+                }
+            }
+            if (activeTab == Tab.LIBRARY) refreshLibraryTab()
+        }
     }
 
     private fun refreshLibraryTab() {
@@ -1406,6 +1585,33 @@ class MainActivity : AppCompatActivity() {
                 libraryListContainer.addView(makeFileRow("⚡", snip.name, "${snip.content.length} chars") {
                     showAiArtifactDialog("snippet", snip.name, snip.content)
                 })
+            }
+        }
+        if (skillSync.isConfigured()) {
+            lifecycleScope.launch {
+                try {
+                    val envFiles = withContext(Dispatchers.IO) { skillSync.listArea(GitHubSkillSync.RepoArea.ENV) }
+                    val archFiles = withContext(Dispatchers.IO) { skillSync.listArea(GitHubSkillSync.RepoArea.ARCHIVE) }
+                    libraryListContainer.addView(TextView(this@MainActivity).apply {
+                        text = "Git Memory Folders: env=${envFiles.size}, archive=${archFiles.size}"
+                        setTextColor(mutedColor)
+                        textSize = 12f
+                        typeface = Typeface.MONOSPACE
+                        setPadding(0, 12, 0, 4)
+                    })
+                    for (ef in envFiles) {
+                        libraryListContainer.addView(makeFileRow("🗺️", "env/${ef.name}", "env") {
+                            lifecycleScope.launch {
+                                try {
+                                    val body = withContext(Dispatchers.IO) { skillSync.read(ef) }
+                                    showAiArtifactDialog("skill", "env/${ef.name}", body)
+                                } catch (e: Exception) {
+                                    LogBus.error("Env read failed: ${e.message}")
+                                }
+                            }
+                        })
+                    }
+                } catch (_: Exception) { }
             }
         }
     }
@@ -1458,6 +1664,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAiArtifactDialog(defaultKind: String, initialName: String, initialContent: String) {
+        builderKindSpinner.setSelection(when (defaultKind) { "snippet" -> 1; "skill" -> 2; else -> 0 })
+        builderNameBox.setText(initialName)
+        builderLogBox.setText(initialContent)
+        switchTab(Tab.LIBRARY)
+        return
+        @Suppress("UNUSED_EXPRESSION")
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 24, 32, 12)
@@ -1555,10 +1767,27 @@ class MainActivity : AppCompatActivity() {
                         prop.filename
                     }
                     try {
-                        val saved = withContext(Dispatchers.IO) { skillSync.create(targetName, prop.content) }
+                        val hostSlug = vault.sshHost.ifBlank { "host" }
+                        val hostCtx = buildHostContext()
+                        val tail = transcript.takeLast(2000)
+                        val (saved, envSaved) = withContext(Dispatchers.IO) {
+                            skillSync.syncSkillAndEnv(targetName, prop.content, hostSlug) { prevEnv ->
+                                gemini.draftOrRefineArtifact(
+                                    "skill",
+                                    "$hostSlug.md",
+                                    "Update Terraform-like host environment map after completing goal '$goal' and syncing skill $targetName. Summary: $summary",
+                                    prevEnv,
+                                    hostCtx,
+                                    tail
+                                )
+                            }
+                        }
                         LogBus.ok("Auto-synced skill ${saved.path} (${prop.reason})")
+                        if (envSaved != null) {
+                            LogBus.ok("Updated host env map ${envSaved.path}")
+                        }
                     } catch (e: Exception) {
-                        LogBus.error("Auto skill sync failed: ${e.message}")
+                        LogBus.error("Auto skill/env sync failed: ${e.message}")
                     }
                 }
 

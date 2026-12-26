@@ -5,6 +5,9 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class Skill(val name: String, val path: String, val sha: String)
 
@@ -15,6 +18,7 @@ data class Skill(val name: String, val path: String, val sha: String)
 class GitHubSkillSync(private val vault: CredentialVault) {
 
     private val contentCache = HashMap<String, String>() // blob sha -> text
+    private val gitSyncMutex = Mutex()
     private var listCache: List<Skill> = emptyList()
     private var listFetchedAt: Long = 0L
 
@@ -23,9 +27,38 @@ class GitHubSkillSync(private val vault: CredentialVault) {
 
     private fun repo(): String = vault.skillRepo.trim().trim('/')
 
-    private fun folder(): String {
-        val f = vault.skillFolder.trim().trim('/')
-        return if (f.isEmpty()) "skills" else f
+    enum class RepoArea(val dirName: String) {
+        SKILLS("skills"),
+        ARCHIVE("archive"),
+        ENV("env"),
+        LIBRARY("library")
+    }
+
+    private fun folder(): String = vault.skillFolder.trim().trim('/')
+
+    fun areaPath(area: RepoArea): String {
+        val base = folder()
+        return if (base.isEmpty()) area.dirName else "$base/${area.dirName}"
+    }
+
+    private fun envFolder(): String = areaPath(RepoArea.ENV)
+    private fun libraryFolder(): String = areaPath(RepoArea.LIBRARY)
+    private fun archiveFolder(): String = areaPath(RepoArea.ARCHIVE)
+
+    fun isReservedPath(path: String): Boolean {
+        val norm = path.trim('/').lowercase()
+        val reservedPrefixes = RepoArea.entries
+            .filter { it != RepoArea.SKILLS }
+            .map { area -> areaPath(area).trim('/').lowercase() }
+            .filter { it.isNotEmpty() }
+        return reservedPrefixes.any { prefix ->
+            norm == prefix || norm.startsWith("$prefix/") || norm.contains("/${prefix}/")
+        }
+    }
+
+    private fun isReservedEntryName(name: String): Boolean {
+        val low = name.trim('/').lowercase()
+        return low == "archive" || low == "env" || low == "library"
     }
 
     fun isConfigured(): Boolean = repoPattern.matches(repo())
@@ -48,14 +81,15 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         if (!isConfigured()) throw IOException("Set the skill repo as owner/repo in Settings.")
         val now = System.currentTimeMillis()
         if (!force && listCache.isNotEmpty() && now - listFetchedAt < 60_000L) return listCache
-        val res = Http.call("GET", contentsUrl(folder()), headers(false))
-        if (res.code == 404) throw IOException("Folder \"${folder()}\" not found in ${repo()} (or the token cannot see that repo).")
+        val targetFolder = folder()
+        val res = Http.call("GET", contentsUrl(targetFolder), headers(false))
+        if (res.code == 404) throw IOException("Folder \"$targetFolder\" not found in ${repo()} (or the token cannot see that repo).")
         if (res.code == 401) throw IOException("GitHub rejected the token.")
         if (!res.ok) throw IOException("GitHub HTTP ${res.code}: ${Http.errorText(res.body)}")
         val arr = try {
             JSONArray(res.body)
         } catch (e: Exception) {
-            throw IOException("\"${folder()}\" is a file, not a folder.")
+            throw IOException("\"$targetFolder\" is a file, not a folder.")
         }
         val out = ArrayList<Skill>()
         for (i in 0 until arr.length()) {
@@ -68,6 +102,25 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         out.sortBy { it.name.lowercase() }
         listCache = out
         listFetchedAt = now
+        return out
+    }
+
+    suspend fun listArea(area: RepoArea): List<Skill> {
+        if (!isConfigured()) throw IOException("Set the skill repo as owner/repo in Settings.")
+        val target = areaPath(area)
+        val res = Http.call("GET", contentsUrl(target), headers(false))
+        if (res.code == 404) return emptyList()
+        if (!res.ok) throw IOException("GitHub HTTP ${res.code}: ${Http.errorText(res.body)}")
+        val arr = try { JSONArray(res.body) } catch (_: Exception) { return emptyList() }
+        val out = ArrayList<Skill>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val name = o.optString("name")
+            if (o.optString("type") == "file" && (name.endsWith(".md") || name.endsWith(".txt") || name.endsWith(".sh"))) {
+                out.add(Skill(name, o.optString("path"), o.optString("sha")))
+            }
+        }
+        out.sortBy { it.name.lowercase() }
         return out
     }
 
@@ -86,7 +139,7 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         if (vault.githubPat.isBlank()) throw IOException("A GitHub token with contents:write is needed to create skills.")
         if (content.isBlank()) throw IOException("The scratchpad is empty: nothing to save as a skill.")
         val file = safeFileName(name)
-        val path = folder() + "/" + file
+        val path = if (folder().isEmpty()) file else folder() + "/" + file
 
         var sha = ""
         val existing = Http.call("GET", contentsUrl(path), headers(false))
@@ -129,7 +182,13 @@ class GitHubSkillSync(private val vault: CredentialVault) {
 
     /** Moves a skill into <folder>/archive/<name> and deletes the original so consult() no longer matches it. */
     suspend fun archiveAndDelete(skill: Skill, content: String): Skill {
-        val archived = create("archive/${skill.name}", content)
+        val rel = if (skill.path.startsWith(folder() + "/")) skill.path.removePrefix(folder() + "/") else skill.name
+        val cleanRel = rel.removePrefix("archive/")
+        val archived = putAtPath(
+            "${archiveFolder()}/${safeFileName(cleanRel)}",
+            content,
+            "Archive skill ${skill.name} from SSH Deck"
+        )
         delete(skill)
         return archived
     }
@@ -146,7 +205,10 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         val promptWords = wordPattern.findAll(prompt.lowercase()).map { it.value }.toSet()
         if (promptWords.isEmpty()) return ""
 
-        val ranked = skills.map { skill ->
+        val activeSkills = skills.filterNot { isReservedPath(it.path) || isReservedEntryName(it.name) }
+        if (activeSkills.isEmpty()) return ""
+
+        val ranked = activeSkills.map { skill ->
             val nameWords = wordPattern.findAll(skill.name.lowercase()).map { it.value }.toSet()
             var score = nameWords.count { promptWords.contains(it) } * 3
             val cached = contentCache[skill.sha]
@@ -177,12 +239,91 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         return text.toString().take(maxChars * 2)
     }
 
+    private suspend fun putAtPath(path: String, content: String, commitMsg: String): Skill {
+        if (!isConfigured()) throw IOException("Set the skill repo as owner/repo in Settings.")
+        if (vault.githubPat.isBlank()) throw IOException("A GitHub token with contents:write is needed.")
+        val cleanPath = path.trim('/')
+        var sha = ""
+        val existing = Http.call("GET", contentsUrl(cleanPath), headers(false))
+        if (existing.ok) {
+            sha = try {
+                JSONObject(existing.body).optString("sha", "")
+            } catch (_: Exception) {
+                ""
+            }
+        }
+        val body = JSONObject()
+        body.put("message", commitMsg)
+        body.put("content", Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
+        if (sha.isNotEmpty()) body.put("sha", sha)
+
+        var res = Http.call("PUT", contentsUrl(cleanPath), headers(false), body.toString())
+        if (res.code == 409 || res.code == 422 || res.code == 429) {
+            delay(400L)
+            val refreshed = Http.call("GET", contentsUrl(cleanPath), headers(false))
+            val retryBody = JSONObject()
+            retryBody.put("message", commitMsg)
+            retryBody.put("content", Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
+            if (refreshed.ok) {
+                val freshSha = try { JSONObject(refreshed.body).optString("sha", "") } catch (_: Exception) { "" }
+                if (freshSha.isNotEmpty()) retryBody.put("sha", freshSha)
+            }
+            res = Http.call("PUT", contentsUrl(cleanPath), headers(false), retryBody.toString())
+        }
+        if (!res.ok) throw IOException("GitHub refused write to $cleanPath (HTTP ${res.code}): ${Http.errorText(res.body)}")
+        val newSha = try {
+            JSONObject(res.body).getJSONObject("content").optString("sha", "")
+        } catch (_: Exception) {
+            ""
+        }
+        val fileName = cleanPath.substringAfterLast('/')
+        if (newSha.isNotEmpty()) contentCache[newSha] = content
+        return Skill(fileName, cleanPath, newSha)
+    }
+
+    suspend fun readHostEnv(hostSlug: String): String {
+        if (!isConfigured()) return ""
+        val file = safeFileName(hostSlug).removeSuffix(".txt") + ".md"
+        val path = envFolder() + "/" + file
+        val res = Http.call("GET", contentsUrl(path), headers(true))
+        return if (res.ok) res.body else ""
+    }
+
+    suspend fun writeHostEnv(hostSlug: String, content: String): Skill {
+        val file = safeFileName(hostSlug).removeSuffix(".txt") + ".md"
+        val path = envFolder() + "/" + file
+        return putAtPath(path, content, "Update env map for $file from SSH Deck")
+    }
+
+    suspend fun syncSkillAndEnv(
+        targetName: String,
+        content: String,
+        hostSlug: String,
+        buildEnvContent: suspend (previousEnv: String) -> String
+    ): Pair<Skill, Skill?> = gitSyncMutex.withLock {
+        val savedSkill = create(targetName, content)
+        val prevEnv = readHostEnv(hostSlug)
+        val nextEnv = buildEnvContent(prevEnv)
+        val savedEnv = if (nextEnv.isNotBlank() && nextEnv != prevEnv) {
+            writeHostEnv(hostSlug, nextEnv)
+        } else {
+            null
+        }
+        savedSkill to savedEnv
+    }
+
+    suspend fun writeLibraryItem(name: String, content: String): Skill {
+        val file = safeFileName(name)
+        val path = libraryFolder() + "/" + file
+        return putAtPath(path, content, "Sync library item $file from SSH Deck")
+    }
+
     private fun safeFileName(name: String): String {
         val parts = name.trim().split("/").filter { it.isNotEmpty() }
         val sanitized = parts.map { part ->
             part.replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.')
         }.filter { it.isNotEmpty() }
         val joined = if (sanitized.isEmpty()) "skill" else sanitized.joinToString("/")
-        return if (joined.endsWith(".md") || joined.endsWith(".txt")) joined else "$joined.md"
+        return if (joined.endsWith(".md") || joined.endsWith(".txt") || joined.endsWith(".sh")) joined else "$joined.md"
     }
 }
