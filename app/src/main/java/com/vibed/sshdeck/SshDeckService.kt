@@ -247,10 +247,10 @@ class SshDeckService : Service() {
             ASK_SCRIPT=$(mktemp /tmp/sshdeck_ask_XXXXXX.sh)
             printf '#!/bin/sh
 case "$1" in *Username*) printf "%s\n" "'$userB64'" | base64 -d ;; *) printf "%s\n" "'$tokB64'" | base64 -d ;; esac
-' > "$ASK_SCRIPT"
-            chmod 700 "$ASK_SCRIPT"
-            trap 'rm -f "$ASK_SCRIPT"' EXIT
-            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$ASK_SCRIPT" """ + command
+' > "${'$'}ASK_SCRIPT"
+            chmod 700 "${'$'}ASK_SCRIPT"
+            trap 'rm -f "${'$'}ASK_SCRIPT"' EXIT
+            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${'$'}ASK_SCRIPT" """ + command
         return exec(helper)
     }
 
