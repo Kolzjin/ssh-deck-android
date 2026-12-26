@@ -243,14 +243,30 @@ class SshDeckService : Service() {
         if (token == null) return exec(command)
         val userB64 = android.util.Base64.encodeToString(githubUser.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
         val tokB64 = android.util.Base64.encodeToString(token.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val askPath = "${'$'}ASK_SCRIPT"
         val helper = """
             ASK_SCRIPT=$(mktemp /tmp/sshdeck_ask_XXXXXX.sh)
-            printf '#!/bin/sh
-case "$1" in *Username*) printf "%s\n" "'$userB64'" | base64 -d ;; *) printf "%s\n" "'$tokB64'" | base64 -d ;; esac
-' > "${'$'}ASK_SCRIPT"
-            chmod 700 "${'$'}ASK_SCRIPT"
-            trap 'rm -f "${'$'}ASK_SCRIPT"' EXIT
-            GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="${'$'}ASK_SCRIPT" """ + command
+            cat << 'EOF_ASK' > "$askPath"
+#!/bin/sh
+case "$1" in
+  *Username*) printf '%s
+' '$userB64' | base64 -d ;;
+  *)          printf '%s
+' '$tokB64' | base64 -d ;;
+esac
+EOF_ASK
+            chmod 700 "$askPath"
+            trap 'rm -f "$askPath"' EXIT
+            export GIT_ASKPASS="$askPath"
+            export SSH_ASKPASS="$askPath"
+            export GIT_TERMINAL_PROMPT=0
+            export GCM_INTERACTIVE=never
+            export GIT_CONFIG_COUNT=2
+            export GIT_CONFIG_KEY_0="credential.helper"
+            export GIT_CONFIG_VALUE_0=""
+            export GIT_CONFIG_KEY_1="core.askPass"
+            export GIT_CONFIG_VALUE_1="$askPath"
+            """ + command
         return exec(helper)
     }
 
