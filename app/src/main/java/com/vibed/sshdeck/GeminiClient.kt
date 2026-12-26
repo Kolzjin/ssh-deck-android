@@ -519,8 +519,24 @@ class GeminiClient(private val vault: CredentialVault) {
                 )
             } else null
         } else null
+        val thought = obj.optString("thought", "")
+        if (command.isBlank() && thought.trimStart().startsWith("{") && thought.contains("\"command\"")) {
+            val inner = try { JSONObject(stripFences(thought)) } catch (_: Exception) { null }
+            if (inner != null) {
+                val innerCmd = inner.optString("command", "").trim()
+                if (innerCmd.isNotBlank()) {
+                    return AgentStep(
+                        inner.optString("thought", thought),
+                        innerCmd,
+                        inner.optBoolean("done", false),
+                        inner.optString("summary", ""),
+                        kbAction
+                    )
+                }
+            }
+        }
         return AgentStep(
-            obj.optString("thought", ""),
+            thought,
             command,
             obj.optBoolean("done", false),
             obj.optString("summary", ""),

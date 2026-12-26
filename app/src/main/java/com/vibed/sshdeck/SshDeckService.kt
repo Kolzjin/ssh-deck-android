@@ -243,10 +243,11 @@ class SshDeckService : Service() {
         if (token == null) return exec(command)
         val userB64 = android.util.Base64.encodeToString(githubUser.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
         val tokB64 = android.util.Base64.encodeToString(token.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-        val askPath = "${'$'}ASK_SCRIPT"
+        val repoSlug = vault.skillRepo.trim().trim('/')
         val helper = """
             ASK_SCRIPT=$(mktemp /tmp/sshdeck_ask_XXXXXX.sh)
-            cat << 'EOF_ASK' > "$askPath"
+            CRED_FILE=$(mktemp /tmp/sshdeck_cred_XXXXXX)
+            cat << 'EOF_ASK' > "${'$'}ASK_SCRIPT"
 #!/bin/sh
 case "$1" in
   *Username*) printf '%s
@@ -255,17 +256,24 @@ case "$1" in
 ' '$tokB64' | base64 -d ;;
 esac
 EOF_ASK
-            chmod 700 "$askPath"
-            trap 'rm -f "$askPath"' EXIT
-            export GIT_ASKPASS="$askPath"
-            export SSH_ASKPASS="$askPath"
+            chmod 700 "${'$'}ASK_SCRIPT"
+            printf 'https://%s:%s@github.com
+' "$(printf '%s' '$userB64' | base64 -d)" "$(printf '%s' '$tokB64' | base64 -d)" > "${'$'}CRED_FILE"
+            chmod 600 "${'$'}CRED_FILE"
+            trap 'rm -f "${'$'}ASK_SCRIPT" "${'$'}CRED_FILE"' EXIT
+            export GIT_ASKPASS="${'$'}ASK_SCRIPT"
+            export SSH_ASKPASS="${'$'}ASK_SCRIPT"
             export GIT_TERMINAL_PROMPT=0
             export GCM_INTERACTIVE=never
-            export GIT_CONFIG_COUNT=2
+            export GIT_CONFIG_COUNT=4
             export GIT_CONFIG_KEY_0="credential.helper"
-            export GIT_CONFIG_VALUE_0=""
+            export GIT_CONFIG_VALUE_0="store --file=${'$'}CRED_FILE"
             export GIT_CONFIG_KEY_1="core.askPass"
-            export GIT_CONFIG_VALUE_1="$askPath"
+            export GIT_CONFIG_VALUE_1="${'$'}ASK_SCRIPT"
+            export GIT_CONFIG_KEY_2="url.https://github.com/.insteadOf"
+            export GIT_CONFIG_VALUE_2="git@github.com:"
+            export GIT_CONFIG_KEY_3="url.https://github.com/.insteadOf"
+            export GIT_CONFIG_VALUE_3="ssh://git@github.com/"
             """ + command
         return exec(helper)
     }

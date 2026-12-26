@@ -1032,7 +1032,14 @@ class MainActivity : AppCompatActivity() {
                             hostContext = buildHostContext(),
                             handle = handle,
                             approve = { cmd -> if (vault.confirmSteps) confirmCommand(cmd) else true },
-                            execute = { cmd -> execCommandWithAskpass(svc, cmd) },
+                            execute = { cmd ->
+                                val isGitCmd = Regex("""(?:^|[;&|]\s*|\bcd\s+[^;&|]+&&\s*)git\b""").containsMatchIn(cmd.trim())
+                                if (isGitCmd && vault.githubPat.isNotBlank()) {
+                                    svc.execGitWithToken(cmd)
+                                } else {
+                                    execCommandWithAskpass(svc, cmd)
+                                }
+                            },
                             onComplete = { steps, trace ->
                                 maybeProposeNewSkill(text, steps, "Completed in $steps steps", trace)
                             },
