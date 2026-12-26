@@ -27,39 +27,15 @@ class GitHubSkillSync(private val vault: CredentialVault) {
 
     private fun repo(): String = vault.skillRepo.trim().trim('/')
 
-    enum class RepoArea(val dirName: String) {
-        SKILLS("skills"),
-        ARCHIVE("archive"),
-        ENV("env"),
-        LIBRARY("library")
-    }
-
     private fun folder(): String = vault.skillFolder.trim().trim('/')
 
-    fun areaPath(area: RepoArea): String {
-        val base = folder()
-        return if (base.isEmpty()) area.dirName else "$base/${area.dirName}"
+    private fun joinRepoPath(base: String, sub: String): String {
+        val cleanSub = sub.trim('/')
+        return if (base.isEmpty()) cleanSub else "$base/$cleanSub"
     }
 
-    private fun envFolder(): String = areaPath(RepoArea.ENV)
-    private fun libraryFolder(): String = areaPath(RepoArea.LIBRARY)
-    private fun archiveFolder(): String = areaPath(RepoArea.ARCHIVE)
-
-    fun isReservedPath(path: String): Boolean {
-        val norm = path.trim('/').lowercase()
-        val reservedPrefixes = RepoArea.entries
-            .filter { it != RepoArea.SKILLS }
-            .map { area -> areaPath(area).trim('/').lowercase() }
-            .filter { it.isNotEmpty() }
-        return reservedPrefixes.any { prefix ->
-            norm == prefix || norm.startsWith("$prefix/") || norm.contains("/${prefix}/")
-        }
-    }
-
-    private fun isReservedEntryName(name: String): Boolean {
-        val low = name.trim('/').lowercase()
-        return low == "archive" || low == "env" || low == "library"
-    }
+    private fun envFolder(): String = joinRepoPath(folder(), "env")
+    private fun libraryFolder(): String = joinRepoPath(folder(), "library")
 
     fun isConfigured(): Boolean = repoPattern.matches(repo())
 
@@ -102,25 +78,6 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         out.sortBy { it.name.lowercase() }
         listCache = out
         listFetchedAt = now
-        return out
-    }
-
-    suspend fun listArea(area: RepoArea): List<Skill> {
-        if (!isConfigured()) throw IOException("Set the skill repo as owner/repo in Settings.")
-        val target = areaPath(area)
-        val res = Http.call("GET", contentsUrl(target), headers(false))
-        if (res.code == 404) return emptyList()
-        if (!res.ok) throw IOException("GitHub HTTP ${res.code}: ${Http.errorText(res.body)}")
-        val arr = try { JSONArray(res.body) } catch (_: Exception) { return emptyList() }
-        val out = ArrayList<Skill>()
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            val name = o.optString("name")
-            if (o.optString("type") == "file" && (name.endsWith(".md") || name.endsWith(".txt") || name.endsWith(".sh"))) {
-                out.add(Skill(name, o.optString("path"), o.optString("sha")))
-            }
-        }
-        out.sortBy { it.name.lowercase() }
         return out
     }
 
@@ -182,13 +139,7 @@ class GitHubSkillSync(private val vault: CredentialVault) {
 
     /** Moves a skill into <folder>/archive/<name> and deletes the original so consult() no longer matches it. */
     suspend fun archiveAndDelete(skill: Skill, content: String): Skill {
-        val rel = if (skill.path.startsWith(folder() + "/")) skill.path.removePrefix(folder() + "/") else skill.name
-        val cleanRel = rel.removePrefix("archive/")
-        val archived = putAtPath(
-            "${archiveFolder()}/${safeFileName(cleanRel)}",
-            content,
-            "Archive skill ${skill.name} from SSH Deck"
-        )
+        val archived = create("archive/${skill.name}", content)
         delete(skill)
         return archived
     }
@@ -205,10 +156,7 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         val promptWords = wordPattern.findAll(prompt.lowercase()).map { it.value }.toSet()
         if (promptWords.isEmpty()) return ""
 
-        val activeSkills = skills.filterNot { isReservedPath(it.path) || isReservedEntryName(it.name) }
-        if (activeSkills.isEmpty()) return ""
-
-        val ranked = activeSkills.map { skill ->
+        val ranked = skills.map { skill ->
             val nameWords = wordPattern.findAll(skill.name.lowercase()).map { it.value }.toSet()
             var score = nameWords.count { promptWords.contains(it) } * 3
             val cached = contentCache[skill.sha]

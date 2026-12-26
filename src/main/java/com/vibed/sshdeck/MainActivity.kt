@@ -1587,33 +1587,6 @@ class MainActivity : AppCompatActivity() {
                 })
             }
         }
-        if (skillSync.isConfigured()) {
-            lifecycleScope.launch {
-                try {
-                    val envFiles = withContext(Dispatchers.IO) { skillSync.listArea(GitHubSkillSync.RepoArea.ENV) }
-                    val archFiles = withContext(Dispatchers.IO) { skillSync.listArea(GitHubSkillSync.RepoArea.ARCHIVE) }
-                    libraryListContainer.addView(TextView(this@MainActivity).apply {
-                        text = "Git Memory Folders: env=${envFiles.size}, archive=${archFiles.size}"
-                        setTextColor(mutedColor)
-                        textSize = 12f
-                        typeface = Typeface.MONOSPACE
-                        setPadding(0, 12, 0, 4)
-                    })
-                    for (ef in envFiles) {
-                        libraryListContainer.addView(makeFileRow("🗺️", "env/${ef.name}", "env") {
-                            lifecycleScope.launch {
-                                try {
-                                    val body = withContext(Dispatchers.IO) { skillSync.read(ef) }
-                                    showAiArtifactDialog("skill", "env/${ef.name}", body)
-                                } catch (e: Exception) {
-                                    LogBus.error("Env read failed: ${e.message}")
-                                }
-                            }
-                        })
-                    }
-                } catch (_: Exception) { }
-            }
-        }
     }
 
     private fun loadGitHubRepoInFiles() {
