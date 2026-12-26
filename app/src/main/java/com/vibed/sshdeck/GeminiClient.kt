@@ -408,10 +408,7 @@ class GeminiClient(private val vault: CredentialVault) {
                     "KB action failed: ${e.message}"
                 }
                 LogBus.system(kbResult)
-                contents.put(turn("user", "Knowledge base action result:
-$kbResult
-
-Continue. Reply with the JSON object only."))
+                contents.put(turn("user", "Knowledge base action result:\\n$kbResult\\n\\nContinue. Reply with the JSON object only."))
                 continue
             }
             if (plan.command.isBlank()) {
