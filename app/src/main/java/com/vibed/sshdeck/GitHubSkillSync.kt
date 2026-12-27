@@ -376,14 +376,21 @@ class GitHubSkillSync(private val vault: CredentialVault) {
     }
 
     suspend fun writeAreaItem(area: RepoArea, name: String, content: String, defaultExt: String = ".md"): Skill {
-        val raw = name.trim()
-        val sanitized = safeFileName(raw)
+        val raw = name.trim().trim('/')
+        val areaPrefix = "${area.dirName}/"
+        val stripped = if (raw.startsWith(areaPrefix)) raw.removePrefix(areaPrefix) else raw
+        val sanitized = safeFileName(stripped)
         val file = if (sanitized.endsWith(".md") || sanitized.endsWith(".txt") || sanitized.endsWith(".sh")) {
             sanitized
         } else {
             "$sanitized$defaultExt"
         }
-        val path = "${areaPath(area)}/$file"
+        val baseArea = areaPath(area).trim('/')
+        val path = if (baseArea.endsWith("/${area.dirName}") || baseArea == area.dirName) {
+            "$baseArea/$file"
+        } else {
+            "$baseArea/$file"
+        }
         val saved = putAtPath(path, content, "Sync ${area.dirName}/$file from SSH Deck")
         listFetchedAt = 0L
         return saved

@@ -1,6 +1,8 @@
 package com.vibed.sshdeck
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -79,11 +81,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var libraryTabView: View
     private lateinit var logsTabView: View
     private lateinit var configTabView: View
-    private lateinit var libraryListContainer: LinearLayout
     private lateinit var builderLogBox: EditText
-    private lateinit var builderAiPromptBox: EditText
     private lateinit var builderKindSpinner: Spinner
-    private lateinit var builderAiAssistedCb: CheckBox
     private lateinit var builderNameBox: EditText
     private var editingGitHubSkill: Skill? = null
     private var browsingRepoMode: Boolean = false
@@ -93,7 +92,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var consoleView: TextView
     private lateinit var consoleScroll: ScrollView
     private lateinit var inputBox: EditText
-    private lateinit var modeLabel: TextView
     private var stepsButton: Button? = null
 
     private lateinit var logsFullView: TextView
@@ -405,18 +403,30 @@ class MainActivity : AppCompatActivity() {
 
         val modeScroll = HorizontalScrollView(this).apply { setPadding(0, 0, 0, 8) }
         val modeBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val modeButtons = HashMap<Mode, Button>()
+        fun refreshModeButtons() {
+            Mode.entries.forEach { entry ->
+                modeButtons[entry]?.let { btn -> styleActionButton(btn, active = (entry == mode)) }
+            }
+        }
         Mode.entries.forEach { m ->
             val b = Button(this).apply {
                 text = m.label
                 isAllCaps = false
                 textSize = 12f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = 8 }
                 setOnClickListener {
                     mode = m
-                    modeLabel.text = "Mode: ${m.label}"
+                    refreshModeButtons()
                 }
             }
+            modeButtons[m] = b
             modeBar.addView(b)
         }
+        refreshModeButtons()
         stepsButton = Button(this).apply {
             text = "Steps: ${vault.maxSteps}"
             isAllCaps = false
@@ -427,15 +437,6 @@ class MainActivity : AppCompatActivity() {
         modeBar.addView(stepsButton)
         modeScroll.addView(modeBar)
         col.addView(modeScroll)
-
-        modeLabel = TextView(this).apply {
-            text = "Mode: ${mode.label}"
-            setTextColor(mutedColor)
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setPadding(0, 0, 0, 6)
-        }
-        col.addView(modeLabel)
 
         consoleView = TextView(this).apply {
             setTextColor(fgColor)
@@ -519,23 +520,7 @@ class MainActivity : AppCompatActivity() {
                 if (browsingRepoMode) loadGitHubRepoInFiles() else loadFilesDirectory(currentBrowsePath.ifBlank { defaultBrowserPath() })
             }
         }
-        val gitPullBtn = Button(this).apply {
-            text = "Git Pull"
-            isAllCaps = false
-            textSize = 11f
-            styleActionButton(this, active = false)
-            setOnClickListener { runGitAction("pull") }
-        }
-        val gitPushBtn = Button(this).apply {
-            text = "Git Push"
-            isAllCaps = false
-            textSize = 11f
-            styleActionButton(this, active = false)
-            setOnClickListener { runGitAction("push") }
-        }
         gitBar.addView(repoBtn)
-        gitBar.addView(gitPullBtn)
-        gitBar.addView(gitPushBtn)
         pathCard.addView(gitBar)
 
         val crumbScroll = HorizontalScrollView(this).apply { setPadding(0, 8, 0, 8) }
@@ -633,6 +618,13 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             setOnClickListener { logsFullScroll.fullScroll(ScrollView.FOCUS_DOWN) }
         }
+        val copyBtn = Button(this).apply {
+            text = "Copy"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener { copyLogsToClipboard() }
+        }
+        actions.addView(copyBtn)
         actions.addView(clearBtn)
         actions.addView(bottomBtn)
         col.addView(actions)
@@ -690,8 +682,22 @@ class MainActivity : AppCompatActivity() {
         card.addView(configSummaryView)
         styleActionButton(hostsBtn, active = true)
         styleActionButton(settingsBtn, active = false)
+        val exportBtn = Button(this).apply {
+            text = "Export Config (Secrets + Hosts)"
+            isAllCaps = false
+            setOnClickListener { showExportConfigDialog() }
+        }
+        val importBtn = Button(this).apply {
+            text = "Import Config (Secrets + Hosts)"
+            isAllCaps = false
+            setOnClickListener { showImportConfigDialog() }
+        }
+        styleActionButton(exportBtn, active = false)
+        styleActionButton(importBtn, active = false)
         card.addView(hostsBtn)
         card.addView(settingsBtn)
+        card.addView(exportBtn)
+        card.addView(importBtn)
         col.addView(card)
         scroll.addView(col)
         return scroll
@@ -1435,19 +1441,7 @@ class MainActivity : AppCompatActivity() {
                 LogBus.system("Builder ready: edit directly in log box or prompt AI below.")
             }
         }
-        val hostLibBtn = Button(this).apply {
-            text = "Host Library"
-            isAllCaps = false
-            textSize = 12f
-            styleActionButton(this, active = false)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { leftMargin = 8 }
-            setOnClickListener { showHostLibraryDialog() }
-        }
         bar.addView(aiNewBtn)
-        bar.addView(hostLibBtn)
         col.addView(bar)
 
         val builderCard = LinearLayout(this).apply {
@@ -1473,13 +1467,7 @@ class MainActivity : AppCompatActivity() {
             )
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        builderAiAssistedCb = CheckBox(this).apply {
-            text = "AI assisted"
-            setTextColor(fgColor)
-            isChecked = true
-        }
         optRow.addView(builderKindSpinner)
-        optRow.addView(builderAiAssistedCb)
         builderCard.addView(optRow)
 
         builderNameBox = EditText(this).apply {
@@ -1509,52 +1497,23 @@ class MainActivity : AppCompatActivity() {
         }
         builderCard.addView(builderLogBox)
 
-        val aiPromptRow = LinearLayout(this).apply {
+        val saveRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.END
             setPadding(0, 8, 0, 0)
-        }
-        builderAiPromptBox = EditText(this).apply {
-            hint = "Speak to AI to draft or refine…"
-            setHintTextColor(mutedColor)
-            setTextColor(fgColor)
-            textSize = 12f
-            setBackgroundColor(0xFF0E131B.toInt())
-            setPadding(10, 8, 10, 8)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = 8
-            }
-        }
-        val aiSendBtn = Button(this).apply {
-            text = "AI"
-            isAllCaps = false
-            textSize = 12f
-            styleActionButton(this, active = true)
-            setOnClickListener { runInlineBuilderAi() }
         }
         val saveBtn = Button(this).apply {
             text = "Save"
             isAllCaps = false
             textSize = 12f
             styleActionButton(this, active = true)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { leftMargin = 6 }
             setOnClickListener { saveInlineBuilderArtifact() }
         }
-        aiPromptRow.addView(builderAiPromptBox)
-        aiPromptRow.addView(aiSendBtn)
-        aiPromptRow.addView(saveBtn)
-        builderCard.addView(aiPromptRow)
+        saveRow.addView(saveBtn)
+        builderCard.addView(saveRow)
         col.addView(builderCard)
 
-        libraryListContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardDrawable()
-            setPadding(12, 12, 12, 12)
-        }
-        col.addView(libraryListContainer)
+
         scroll.addView(col)
         return scroll
     }
@@ -1564,7 +1523,7 @@ class MainActivity : AppCompatActivity() {
         val name = builderNameBox.text.toString().trim().ifEmpty { "untitled" }
         val prompt = builderAiPromptBox.text.toString().trim()
         val cur = builderLogBox.text.toString()
-        if (!builderAiAssistedCb.isChecked) {
+        if (false) {
             LogBus.system("AI assisted is OFF — edit directly in the box above.")
             return
         }
@@ -1627,6 +1586,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshLibraryTab() {
+        return
+        @Suppress("UNUSED_EXPRESSION")
         libraryListContainer.removeAllViews()
         val snips = vault.loadSnippets()
         libraryListContainer.addView(TextView(this).apply {
@@ -1921,7 +1882,14 @@ class MainActivity : AppCompatActivity() {
             .replace(Regex("[^a-z0-9]+"), "")
 
     private fun maybeProposeNewSkill(goal: String, stepsTaken: Int, summary: String, transcript: String) {
-        if (stepsTaken < 8 || !skillSync.isConfigured() || vault.githubPat.isBlank()) return
+        if (stepsTaken < 5) {
+            LogBus.system("Skill audit skipped: $stepsTaken steps (min 5).")
+            return
+        }
+        if (!skillSync.isConfigured() || vault.githubPat.isBlank()) {
+            LogBus.system("Skill audit skipped: GitHub repo or PAT not configured.")
+            return
+        }
         lifecycleScope.launch {
             try {
                 val existingSkills = withContext(Dispatchers.IO) {
@@ -2222,6 +2190,184 @@ class MainActivity : AppCompatActivity() {
                 vault.syncActiveHostFromSettings()
                 renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
                 LogBus.system("Settings saved.")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun copyLogsToClipboard() {
+        val text = logsFullView.text?.toString().orEmpty()
+        if (text.isBlank()) {
+            LogBus.system("No logs to copy.")
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("SSH Deck Logs", text))
+        LogBus.ok("Copied ${text.length} chars of logs to clipboard.")
+    }
+
+    private fun exportConfigJson(): String {
+        val hostsArr = org.json.JSONArray()
+        for (h in vault.loadHosts()) {
+            hostsArr.put(org.json.JSONObject().apply {
+                put("id", h.id)
+                put("name", h.name)
+                put("host", h.host)
+                put("port", h.port)
+                put("user", h.user)
+                put("auth", h.auth)
+                put("password", h.password)
+                put("key", h.key)
+                put("passphrase", h.passphrase)
+                put("defaultDir", h.defaultDir)
+                put("tags", h.tags)
+            })
+        }
+        val snipsArr = org.json.JSONArray()
+        for (s in vault.loadSnippets()) {
+            snipsArr.put(org.json.JSONObject().apply {
+                put("name", s.name)
+                put("content", s.content)
+            })
+        }
+        val root = org.json.JSONObject().apply {
+            put("version", 1)
+            put("activeHostId", vault.activeHostId)
+            put("sshHost", vault.sshHost)
+            put("sshPort", vault.sshPort)
+            put("sshUser", vault.sshUser)
+            put("sshAuth", vault.sshAuth)
+            put("sshPassword", vault.sshPassword)
+            put("sshKey", vault.sshKey)
+            put("sshPassphrase", vault.sshPassphrase)
+            put("geminiKey", vault.geminiKey)
+            put("githubPat", vault.githubPat)
+            put("skillRepo", vault.skillRepo)
+            put("skillFolder", vault.skillFolder)
+            put("useSkills", vault.useSkills)
+            put("askpassEnabled", vault.askpassEnabled)
+            put("confirmSteps", vault.confirmSteps)
+            put("keepAlive", vault.keepAlive)
+            put("maxSteps", vault.maxSteps)
+            put("scratchpad", vault.scratchpad)
+            put("hosts", hostsArr)
+            put("snippets", snipsArr)
+        }
+        return root.toString(2)
+    }
+
+    private fun importConfigJson(raw: String) {
+        val root = org.json.JSONObject(raw)
+        vault.sshHost = root.optString("sshHost", vault.sshHost)
+        vault.sshPort = root.optInt("sshPort", vault.sshPort)
+        vault.sshUser = root.optString("sshUser", vault.sshUser)
+        vault.sshAuth = root.optString("sshAuth", vault.sshAuth)
+        vault.sshPassword = root.optString("sshPassword", vault.sshPassword)
+        vault.sshKey = root.optString("sshKey", vault.sshKey)
+        vault.sshPassphrase = root.optString("sshPassphrase", vault.sshPassphrase)
+        vault.geminiKey = root.optString("geminiKey", vault.geminiKey)
+        vault.githubPat = root.optString("githubPat", vault.githubPat)
+        vault.skillRepo = root.optString("skillRepo", vault.skillRepo)
+        vault.skillFolder = root.optString("skillFolder", vault.skillFolder)
+        vault.useSkills = root.optBoolean("useSkills", vault.useSkills)
+        vault.askpassEnabled = root.optBoolean("askpassEnabled", vault.askpassEnabled)
+        vault.confirmSteps = root.optBoolean("confirmSteps", vault.confirmSteps)
+        vault.keepAlive = root.optBoolean("keepAlive", vault.keepAlive)
+        vault.maxSteps = root.optInt("maxSteps", vault.maxSteps).coerceIn(1, 200)
+        vault.scratchpad = root.optString("scratchpad", vault.scratchpad)
+
+        val hostsArr = root.optJSONArray("hosts")
+        if (hostsArr != null) {
+            val importedHosts = mutableListOf<HostProfile>()
+            for (i in 0 until hostsArr.length()) {
+                val o = hostsArr.optJSONObject(i) ?: continue
+                val hostVal = o.optString("host", "").trim()
+                if (hostVal.isEmpty()) continue
+                importedHosts.add(
+                    HostProfile(
+                        id = o.optString("id", UUID.randomUUID().toString()),
+                        name = o.optString("name", hostVal),
+                        host = hostVal,
+                        port = o.optInt("port", 22).coerceIn(1, 65535),
+                        user = o.optString("user", "pi"),
+                        auth = o.optString("auth", "password"),
+                        password = o.optString("password", ""),
+                        key = o.optString("key", ""),
+                        passphrase = o.optString("passphrase", ""),
+                        defaultDir = o.optString("defaultDir", ""),
+                        tags = o.optString("tags", "")
+                    )
+                )
+            }
+            vault.saveHosts(importedHosts)
+            val activeId = root.optString("activeHostId", "")
+            val match = importedHosts.firstOrNull { it.id == activeId } ?: importedHosts.firstOrNull()
+            if (match != null) {
+                vault.applyHostProfile(match)
+            }
+        }
+
+        val snipsArr = root.optJSONArray("snippets")
+        if (snipsArr != null) {
+            val importedSnips = mutableListOf<Snippet>()
+            for (i in 0 until snipsArr.length()) {
+                val o = snipsArr.optJSONObject(i) ?: continue
+                val name = o.optString("name", "").trim()
+                if (name.isEmpty()) continue
+                importedSnips.add(Snippet(name = name, content = o.optString("content", "")))
+            }
+            vault.saveSnippets(importedSnips)
+        }
+
+        stepsButton?.text = "Steps: ${vault.maxSteps}"
+        hostsButton.text = activeHostLabel()
+        renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
+        refreshConfigSummary()
+    }
+
+    private fun showExportConfigDialog() {
+        val json = exportConfigJson()
+        val box = EditText(this).apply {
+            setText(json)
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            minLines = 10
+            setTextIsSelectable(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Export Config (Contains Secrets)")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Copy JSON") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("SSH Deck Config", json))
+                LogBus.ok("Config JSON (with secrets & hosts) copied to clipboard.")
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showImportConfigDialog() {
+        val input = EditText(this).apply {
+            hint = "Paste exported Config JSON here…"
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            minLines = 10
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Import Config (Overwrites Secrets & Hosts)")
+            .setView(ScrollView(this).apply { addView(input) })
+            .setPositiveButton("Import") { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.isEmpty()) {
+                    LogBus.error("Paste config JSON before importing.")
+                    return@setPositiveButton
+                }
+                try {
+                    importConfigJson(raw)
+                    LogBus.ok("Imported config, hosts, and secrets.")
+                } catch (e: Exception) {
+                    LogBus.error("Config import failed: ${e.message}")
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()

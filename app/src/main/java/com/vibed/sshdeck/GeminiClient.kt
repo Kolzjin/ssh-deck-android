@@ -99,6 +99,7 @@ private val AGENT_SYSTEM = """
       * Permission denied: check `id`, file ownership/permissions, read-only mounts, or retry with `sudo -n` / non-privileged alternatives instead of giving up.
       * Missing file/service: check parent dirs, alternate paths, or service managers before concluding.
     - Network downloads & git remote mutations (`git push`, `git pull`, `git fetch`, `git clone`, `curl`/`wget` to external hosts, `pip`/`npm`/`apt` installs) REQUIRE explicit user approval via the normal command flow — never bypass or auto-skip them.
+    - Seamless GitHub KB & repo usage: you may consult, read, write, archive, or sync skills/library/env inside the configured GitHub repository via `kb_action` whenever helpful, without waiting for extra permission beyond the normal command approval flow.
     - Only set "done": true after you have actually tried reasonable alternatives or confirmed the host genuinely cannot fulfill the goal; when doing so, clearly list what failed and what fallback was tried in "summary".
 """.trimIndent()
 
