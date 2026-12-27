@@ -86,6 +86,8 @@ private val AGENT_SYSTEM = """
     Every reply MUST be a single JSON object and nothing else, with these keys:
     {"thought": "short plan for this step", "command": "ONE non-interactive bash command, or empty if doing a kb_action or done", "done": false, "summary": "", "kb_action": null}
     Optional "kb_action" lets you maintain the Git knowledge base (skills/, library/, env/) directly:
+    - List available skills, Git library items, and local toolbox snippets: {"type": "list_library", "name": "all"}
+    - Read a skill, Git library item, or local toolbox snippet: {"type": "read_library", "name": "disk-check.sh"}
     - Save/update a skill: {"type": "save_skill", "name": "kebab-name.md", "content": "..."}
     - Save/update a script or snippet: {"type": "save_library", "name": "script.sh", "content": "..."}
     - Push a remote host file into Git library: {"type": "push_host_to_git", "name": "script.sh", "remote_path": "/opt/app/script.sh"}
@@ -187,7 +189,27 @@ class GeminiClient(private val vault: CredentialVault) {
         val reason: String
     )
 
-    data class SkillCycleAudit(
+    
+data class ToolboxProposal(
+    val shouldCreate: Boolean,
+    val kind: String, // "script" | "snippet"
+    val filename: String,
+    val reason: String,
+    val content: String
+)
+
+data class ToolboxPruneCandidate(
+    val filename: String,
+    val action: String, // "archive" | "merge" | "keep"
+    val reason: String
+)
+
+data class ToolboxCycleAudit(
+    val proposal: ToolboxProposal?,
+    val pruneCandidates: List<ToolboxPruneCandidate>
+)
+
+data class SkillCycleAudit(
         val proposal: SkillProposal?,
         val pruneCandidates: List<SkillPruneCandidate>
     )
@@ -330,7 +352,8 @@ class GeminiClient(private val vault: CredentialVault) {
         execute: suspend (String) -> ExecResult,
         onComplete: ((stepsTaken: Int, transcript: String) -> Unit)? = null,
         skillLookup: (suspend (goal: String, recentTrace: String) -> String)? = null,
-        onKnowledgeAction: (suspend (KnowledgeAction) -> String)? = null
+        onKnowledgeAction: (suspend (KnowledgeAction) -> String)? = null,
+        onSkillCheckCount: ((hits: Int) -> Unit)? = null
     ): String {
         var system = AGENT_SYSTEM
         if (hostContext.isNotBlank()) {
@@ -346,6 +369,7 @@ class GeminiClient(private val vault: CredentialVault) {
         contents.put(turn("user", "Goal: $goal\n\nBegin. Reply with the JSON object only."))
 
         var step = 0
+        var skillCheckHits = 0
         while (step < maxSteps) {
             if (handle.stopRequested) {
                 LogBus.system("Agent stopped.")
@@ -357,7 +381,8 @@ class GeminiClient(private val vault: CredentialVault) {
                     skillLookup(goal, contents.toString().takeLast(2000))
                 } catch (_: Exception) { "" }
                 if (extraSkills.isNotBlank()) {
-                    LogBus.system("Step $step: periodic skill check — consulting skills library for additional playbooks…")
+                    skillCheckHits += 1
+                    LogBus.system("Step $step: periodic skill check (hit #$skillCheckHits) — consulting skills library for additional playbooks…")
                     contents.put(
                         turn(
                             "user",
@@ -398,7 +423,8 @@ class GeminiClient(private val vault: CredentialVault) {
             if (plan.done) {
                 val summary = if (plan.summary.isBlank()) "Finished." else plan.summary
                 LogBus.ok("Agent finished: $summary")
-                onComplete?.invoke(step, contents.toString())
+                onSkillCheckCount?.invoke(skillCheckHits)
+                    onComplete?.invoke(step, contents.toString())
                 return summary
             }
             if (plan.kbAction != null && onKnowledgeAction != null) {
@@ -640,4 +666,67 @@ class GeminiClient(private val vault: CredentialVault) {
             else -> "Gemini error HTTP $code: $detail"
         }
     }
+
+    /**
+     * Post-task toolbox audit for reusable scripts (.sh) and snippets (.txt):
+     * - Evaluates whether commands from the run should become a reusable script/snippet
+     * - Flags stale or duplicate library items for archive/merge
+     */
+    suspend fun evaluateToolboxCycle(
+        goal: String,
+        stepsTaken: Int,
+        summary: String,
+        transcript: String,
+        existingLibraryNames: List<String>,
+        hostContext: String = ""
+    ): ToolboxCycleAudit {
+        val system = """
+            You manage the reusable scripts (.sh) and command snippets (.txt) toolbox for an SSH operations agent.
+            Review the completed session and return ONLY a single JSON object:
+            {
+              "proposal": {"shouldCreate": false, "kind": "script", "filename": "", "reason": "", "content": ""},
+              "pruneCandidates": [
+                {"filename": "old-tool.sh", "action": "archive", "reason": "superseded or duplicate"}
+              ]
+            }
+            Rules:
+            - Only set shouldCreate=true if the run used reusable commands/pipelines worth keeping in the toolbox.
+            - NEVER include secrets, passwords, tokens, or API keys in content.
+            - Use kebab-case filenames ending in .sh (for scripts) or .txt (for snippets).
+        """.trimIndent()
+        val user = buildString {
+            appendLine("Goal: $goal")
+            appendLine("Steps taken: $stepsTaken")
+            appendLine("Summary: $summary")
+            if (hostContext.isNotBlank()) appendLine("Host: ${hostContext.take(400)}")
+            appendLine("Existing library items: ${existingLibraryNames.joinToString(", ").ifBlank { "(none)" }}")
+            appendLine("Session transcript tail:")
+            appendLine(transcript.takeLast(3000))
+        }
+        val raw = generateJson(system, user)
+        val obj = try { JSONObject(stripFences(raw)) } catch (_: Exception) { return ToolboxCycleAudit(null, emptyList()) }
+        val pObj = obj.optJSONObject("proposal")
+        val proposal = if (pObj != null && pObj.optBoolean("shouldCreate", false)) {
+            val fn = pObj.optString("filename", "").trim()
+            val body = pObj.optString("content", "")
+            val kind = pObj.optString("kind", "script").trim().lowercase().let { if (it == "snippet") "snippet" else "script" }
+            if (fn.isNotEmpty() && body.isNotBlank()) {
+                ToolboxProposal(true, kind, fn, pObj.optString("reason", ""), body)
+            } else null
+        } else null
+        val pruneArr = obj.optJSONArray("pruneCandidates")
+        val pruneList = mutableListOf<ToolboxPruneCandidate>()
+        if (pruneArr != null) {
+            for (i in 0 until pruneArr.length()) {
+                val item = pruneArr.optJSONObject(i) ?: continue
+                val fn = item.optString("filename", "").trim()
+                val act = item.optString("action", "keep").trim().lowercase()
+                if (fn.isNotEmpty() && (act == "archive" || act == "merge")) {
+                    pruneList.add(ToolboxPruneCandidate(fn, act, item.optString("reason", "")))
+                }
+            }
+        }
+        return ToolboxCycleAudit(proposal, pruneList)
+    }
+
 }

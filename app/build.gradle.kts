@@ -11,8 +11,8 @@ android {
         applicationId = "com.vibed.sshdeck"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 18
+        versionName = "0.9.18"
     }
 
     buildTypes {
