@@ -37,6 +37,7 @@ class GitHubSkillSync(private val vault: CredentialVault) {
     private fun folder(): String = vault.skillFolder.trim().trim('/')
 
     fun areaPath(area: RepoArea): String {
+        if (area != RepoArea.SKILLS) return area.dirName
         val base = folder()
         return if (base.isEmpty()) area.dirName else "$base/${area.dirName}"
     }
@@ -49,7 +50,7 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         val norm = path.trim('/').lowercase()
         val reservedPrefixes = RepoArea.entries
             .filter { it != RepoArea.SKILLS }
-            .map { area -> areaPath(area).trim('/').lowercase() }
+            .map { area -> area.dirName.trim('/').lowercase() }
             .filter { it.isNotEmpty() }
         return reservedPrefixes.any { prefix ->
             norm == prefix || norm.startsWith("$prefix/") || norm.contains("/${prefix}/")
@@ -174,7 +175,8 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         val body = JSONObject()
         body.put("message", "Prune skill ${skill.name} from SSH Deck")
         body.put("sha", skill.sha)
-        val res = Http.call("DELETE", contentsUrl(skill.path), headers(false), body.toString())
+        val delHeaders = headers(false).toMutableMap().apply { put("Content-Type", "application/json") }
+        val res = Http.call("DELETE", contentsUrl(skill.path), delHeaders, body.toString())
         if (!res.ok) throw IOException("GitHub refused delete (HTTP ${res.code}): ${Http.errorText(res.body)}")
         contentCache.remove(skill.sha)
         listFetchedAt = 0L
@@ -369,7 +371,8 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         val body = JSONObject()
         body.put("message", message)
         if (targetSha.isNotEmpty()) body.put("sha", targetSha)
-        val res = Http.call("DELETE", contentsUrl(clean), headers(false), body.toString())
+        val delHeaders = headers(false).toMutableMap().apply { put("Content-Type", "application/json") }
+        val res = Http.call("DELETE", contentsUrl(clean), delHeaders, body.toString())
         if (!res.ok) throw IOException("GitHub refused delete of $clean (HTTP ${res.code}): ${Http.errorText(res.body)}")
         if (targetSha.isNotEmpty()) contentCache.remove(targetSha)
         listFetchedAt = 0L
@@ -385,12 +388,7 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         } else {
             "$sanitized$defaultExt"
         }
-        val baseArea = areaPath(area).trim('/')
-        val path = if (baseArea.endsWith("/${area.dirName}") || baseArea == area.dirName) {
-            "$baseArea/$file"
-        } else {
-            "$baseArea/$file"
-        }
+        val path = "${areaPath(area).trim('/')}/$file"
         val saved = putAtPath(path, content, "Sync ${area.dirName}/$file from SSH Deck")
         listFetchedAt = 0L
         return saved
@@ -465,32 +463,27 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         return if (joined.endsWith(".md") || joined.endsWith(".txt") || joined.endsWith(".sh")) joined else "$joined.md"
     }
 
-    fun envTargetPath(hostSlug: String): String {
-        val clean = hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-')
-        val slug = if (clean.isEmpty()) "host" else clean
-        return "env/$slug.target.md"
-    }
+    private fun hostSlug(raw: String): String =
+        raw.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-').ifEmpty { "host" }
 
-    fun envStatePath(hostSlug: String): String {
-        val clean = hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-')
-        val slug = if (clean.isEmpty()) "host" else clean
-        return "env/$slug.state.md"
-    }
+    fun envTargetPath(hostSlug: String): String =
+        "${areaPath(RepoArea.ENV)}/${hostSlug(hostSlug)}.target.md"
+
+    fun envStatePath(hostSlug: String): String =
+        "${areaPath(RepoArea.ENV)}/${hostSlug(hostSlug)}.state.md"
 
     suspend fun readEnvTarget(hostSlug: String): String {
-        val p = envTargetPath(hostSlug)
-        val body = readPath(p)
+        val slug = hostSlug(hostSlug)
+        val body = try { readPath(envTargetPath(slug)) } catch (_: Exception) { "" }
         if (body.isNotBlank()) return body
-        val slug = hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-').ifEmpty { "host" }
-        return readPath("env/$slug.md")
+        return try { readPath("${areaPath(RepoArea.ENV)}/$slug.md") } catch (_: Exception) { "" }
     }
 
     suspend fun readEnvState(hostSlug: String): String {
-        val p = envStatePath(hostSlug)
-        val body = readPath(p)
+        val slug = hostSlug(hostSlug)
+        val body = try { readPath(envStatePath(slug)) } catch (_: Exception) { "" }
         if (body.isNotBlank()) return body
-        val slug = hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-').ifEmpty { "host" }
-        return readPath("env/$slug.md")
+        return try { readPath("${areaPath(RepoArea.ENV)}/$slug.md") } catch (_: Exception) { "" }
     }
 
     suspend fun writeEnvTarget(hostSlug: String, content: String): Skill {

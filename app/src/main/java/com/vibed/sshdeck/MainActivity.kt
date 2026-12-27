@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v1.0.0-rc2"
+            text = "v1.0.0-rc4"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
