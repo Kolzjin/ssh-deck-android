@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v0.9.24"
+            text = "v0.9.25"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -403,8 +403,8 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
 
-        val modeScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
+        val modeWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(0, 0, 0, 8)
         }
         val modeBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -419,10 +419,14 @@ class MainActivity : AppCompatActivity() {
                 text = m.label
                 isAllCaps = false
                 textSize = 12f
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(24, 10, 24, 10)
                 layoutParams = LinearLayout.LayoutParams(
+                    0,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { rightMargin = 8 }
+                    1f
+                ).apply { rightMargin = 6 }
                 setOnClickListener {
                     mode = m
                     refreshModeButtons()
@@ -432,23 +436,47 @@ class MainActivity : AppCompatActivity() {
             modeBar.addView(b)
         }
         refreshModeButtons()
+        modeWrap.addView(modeBar)
+
+        val controlsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 6 }
+        }
         stepsButton = Button(this).apply {
             text = "Steps: ${vault.maxSteps}"
             isAllCaps = false
             textSize = 12f
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(24, 10, 24, 10)
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply { rightMargin = 6 }
             setOnClickListener { showMaxStepsDialog() }
         }
         styleActionButton(stepsButton!!, active = false)
-        modeBar.addView(stepsButton)
+        controlsBar.addView(stepsButton)
+
         val guardrailBtn = Button(this).apply {
-            text = if (vault.relaxedGuardrails) "Guard: Destructive" else "Guard: All"
+            text = if (vault.relaxedGuardrails) "Guardrails: Destructive Only" else "Guardrails: All"
             isAllCaps = false
             textSize = 12f
-            maxLines = 1
-            setPadding(24, 0, 24, 0)
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(24, 10, 24, 10)
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1.4f
+            )
             setOnClickListener {
                 vault.relaxedGuardrails = !vault.relaxedGuardrails
-                text = if (vault.relaxedGuardrails) "Guard: Destructive" else "Guard: All"
+                text = if (vault.relaxedGuardrails) "Guardrails: Destructive Only" else "Guardrails: All"
                 styleActionButton(this, active = vault.relaxedGuardrails)
                 LogBus.system(
                     if (vault.relaxedGuardrails)
@@ -459,9 +487,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         styleActionButton(guardrailBtn, active = vault.relaxedGuardrails)
-        modeBar.addView(guardrailBtn)
-        modeScroll.addView(modeBar)
-        col.addView(modeScroll)
+        controlsBar.addView(guardrailBtn)
+        modeWrap.addView(controlsBar)
+        col.addView(modeWrap)
 
         consoleView = TextView(this).apply {
             setTextColor(fgColor)
@@ -472,8 +500,6 @@ class MainActivity : AppCompatActivity() {
         }
         consoleScroll = ScrollView(this).apply {
             background = cardDrawable()
-            clipToOutline = true
-            setPadding(4, 4, 4, 4)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             addView(consoleView)
         }
@@ -737,7 +763,8 @@ class MainActivity : AppCompatActivity() {
             "Saved hosts: $hostCount\n" +
             "Gemini model: ${gemini.currentModel()}\n" +
             "Skill repo: ${vault.skillRepo.ifBlank { "(none)" }}\n" +
-            "ASKPASS: ${if (vault.askpassEnabled) "ON" else "OFF"} · Confirm: ${if (vault.confirmSteps) "ON" else "OFF"}"
+            "ASKPASS: ${if (vault.askpassEnabled) "ON" else "OFF"} · Confirm: ${if (vault.confirmSteps) "ON" else "OFF"}\n" +
+            "Skill/TB check every: ${vault.skillCheckInterval} steps · Create gate: ${vault.skillCreationMinSteps} steps"
     }
 
     private fun renderBreadcrumbs(path: String) {
@@ -2164,8 +2191,9 @@ class MainActivity : AppCompatActivity() {
         transcript: String,
         skillCheckHits: Int = 0
     ) {
-        if (skillCheckHits < 1 && stepsTaken < 5) {
-            LogBus.system("Skill/toolbox audit skipped: hits=$skillCheckHits, steps=$stepsTaken.")
+        val minSteps = vault.skillCreationMinSteps
+        if (skillCheckHits < 1 && stepsTaken < minSteps) {
+            LogBus.system("Skill/toolbox audit skipped: hits=$skillCheckHits, steps=$stepsTaken (gate=$minSteps).")
             return
         }
         if (!skillSync.isConfigured() || vault.githubPat.isBlank()) {
@@ -2173,6 +2201,29 @@ class MainActivity : AppCompatActivity() {
             return
         }
         lifecycleScope.launch {
+            // ===== Gate Check: Should a skill or script be created/audited? =====
+            val shouldRunCycles = try {
+                val gateCheck = withContext(Dispatchers.IO) {
+                    gemini.evaluateNewSkill(
+                        goal = goal,
+                        stepsTaken = stepsTaken,
+                        summary = summary,
+                        transcript = transcript.takeLast(2500),
+                        existingSkillNames = emptyList(),
+                        hostContext = buildHostContext()
+                    )
+                }
+                val positive = gateCheck.shouldCreate || (gateCheck.filename.isNotBlank() && gateCheck.content.isNotBlank())
+                if (!positive) {
+                    LogBus.system("Skill/script creation gate declined: ${gateCheck.reason.ifBlank { "not reusable" }}")
+                }
+                positive
+            } catch (e: Exception) {
+                LogBus.system("Skill/script gate check failed (${e.message}); skipping cycles.")
+                false
+            }
+            if (!shouldRunCycles) return@launch
+
             // ===== 5-Step Skill Creation & Pruning Loop =====
             try {
                 LogBus.system("[Skill 1/5] Evaluating task content & existing skills (hits=$skillCheckHits)...")
@@ -2509,7 +2560,17 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(vault.maxSteps.toString())
         }
-        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, maxStepsEt, askpassCb, confirmCb, relaxedCb, keepAliveCb).forEach { box.addView(it) }
+        val skillIntervalEt = EditText(this).apply {
+            hint = "Skill/Toolbox Check Every N Steps (1-50)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(vault.skillCheckInterval.toString())
+        }
+        val skillGateEt = EditText(this).apply {
+            hint = "Skill/Script Creation Min Steps (1-100)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(vault.skillCreationMinSteps.toString())
+        }
+        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, maxStepsEt, skillIntervalEt, skillGateEt, askpassCb, confirmCb, relaxedCb, keepAliveCb).forEach { box.addView(it) }
 
         val scroll = ScrollView(this).apply { addView(box) }
         AlertDialog.Builder(this)
@@ -2526,6 +2587,14 @@ class MainActivity : AppCompatActivity() {
                 if (parsedSteps != null && parsedSteps >= 1) {
                     vault.maxSteps = parsedSteps.coerceIn(1, 200)
                     stepsButton?.text = "Steps: ${vault.maxSteps}"
+                }
+                val parsedInterval = skillIntervalEt.text.toString().trim().toIntOrNull()
+                if (parsedInterval != null && parsedInterval >= 1) {
+                    vault.skillCheckInterval = parsedInterval.coerceIn(1, 50)
+                }
+                val parsedGate = skillGateEt.text.toString().trim().toIntOrNull()
+                if (parsedGate != null && parsedGate >= 1) {
+                    vault.skillCreationMinSteps = parsedGate.coerceIn(1, 100)
                 }
                 vault.askpassEnabled = askpassCb.isChecked
                 vault.confirmSteps = confirmCb.isChecked
