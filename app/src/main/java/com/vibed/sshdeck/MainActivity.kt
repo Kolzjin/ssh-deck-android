@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v0.9.26"
+            text = "v0.9.27"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -2506,10 +2506,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun addLabeledField(parent: LinearLayout, label: String, field: EditText) {
+        val tv = TextView(this).apply {
+            text = label
+            setTextColor(mutedColor)
+            textSize = 11f
+            setPadding(0, 14, 0, 2)
+        }
+        parent.addView(tv)
+        parent.addView(field)
+    }
+
     private fun showSettingsDialog() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 24, 32, 12)
+            setPadding(36, 20, 36, 16)
         }
         val hostEt = EditText(this).apply { hint = "SSH Host"; setText(vault.sshHost) }
         val userEt = EditText(this).apply { hint = "SSH User"; setText(vault.sshUser) }
@@ -2529,9 +2540,35 @@ class MainActivity : AppCompatActivity() {
             setText(vault.githubPat)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val maxStepsEt = EditText(this).apply {
+            hint = "1 - 200"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(vault.maxSteps.toString())
+        }
+        val skillIntervalEt = EditText(this).apply {
+            hint = "1 - 50"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(vault.skillCheckInterval.toString())
+        }
+        val skillGateEt = EditText(this).apply {
+            hint = "1 - 100"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(vault.skillCreationMinSteps.toString())
+        }
+        addLabeledField(box, "SSH Host", hostEt)
+        addLabeledField(box, "SSH User", userEt)
+        addLabeledField(box, "SSH Password", passEt)
+        addLabeledField(box, "Gemini API Key", geminiEt)
+        addLabeledField(box, "Skill Repo (owner/repo)", repoEt)
+        addLabeledField(box, "GitHub PAT", patEt)
+        addLabeledField(box, "Agent Max Steps", maxStepsEt)
+        addLabeledField(box, "Skill / Toolbox Check Every N Steps", skillIntervalEt)
+        addLabeledField(box, "Skill / Script Creation Min Steps", skillGateEt)
+
         val askpassCb = CheckBox(this).apply {
             text = "SSH_ASKPASS prompt for sudo/auth"
             isChecked = vault.askpassEnabled
+            setPadding(0, 16, 0, 4)
         }
         val confirmCb = CheckBox(this).apply {
             text = "Confirm agent steps"
@@ -2545,22 +2582,7 @@ class MainActivity : AppCompatActivity() {
             text = "Keep-Alive wake lock"
             isChecked = vault.keepAlive
         }
-        val maxStepsEt = EditText(this).apply {
-            hint = "Agent Max Steps (1-200)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(vault.maxSteps.toString())
-        }
-        val skillIntervalEt = EditText(this).apply {
-            hint = "Skill/Toolbox Check Every N Steps (1-50)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(vault.skillCheckInterval.toString())
-        }
-        val skillGateEt = EditText(this).apply {
-            hint = "Skill/Script Creation Min Steps (1-100)"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(vault.skillCreationMinSteps.toString())
-        }
-        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, maxStepsEt, skillIntervalEt, skillGateEt, askpassCb, confirmCb, relaxedCb, keepAliveCb).forEach { box.addView(it) }
+        listOf(askpassCb, confirmCb, relaxedCb, keepAliveCb).forEach { box.addView(it) }
 
         val scroll = ScrollView(this).apply { addView(box) }
         AlertDialog.Builder(this)
