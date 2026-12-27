@@ -231,11 +231,23 @@ class SshDeckService : Service() {
      * Runs a command over SSH; if [sudoPassword] is supplied, pipes it safely via stdin
      * to `sudo -S -p ''` without writing a helper script or password to Pi disk.
      */
-    suspend fun execWithAskpass(command: String, sudoPassword: String?): ExecResult {
+        suspend fun execWithAskpass(command: String, sudoPassword: String?): ExecResult {
         val secret = sudoPassword?.takeIf { it.isNotEmpty() } ?: return exec(command)
-        val b64 = android.util.Base64.encodeToString(secret.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-        val wrapped = "printf '%s' '$b64' | base64 -d | sudo -S -p '' sh -c " + shellQuote(command)
-        return exec(wrapped)
+        val b64 = Base64.encodeToString(secret.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val askpassScript = """
+            TMP_ASK=$(mktemp /tmp/sshdeck_askpass_XXXXXX)
+            chmod 700 "${'$'}TMP_ASK"
+            printf '#!/bin/sh
+printf "%%s
+" "$(printf "%%s" "%s" | base64 -d)"
+' '%s' > "${'$'}TMP_ASK"
+            trap 'rm -f "${'$'}TMP_ASK"' EXIT
+            export SUDO_ASKPASS="${'$'}TMP_ASK"
+            export SSH_ASKPASS="${'$'}TMP_ASK"
+            export SSH_ASKPASS_REQUIRE=force
+            %s
+        """.trimIndent().format(b64, b64, command)
+        return exec("sh -c " + shellQuote(askpassScript))
     }
 
     suspend fun execGitWithToken(command: String, githubUser: String = "x-access-token", githubPat: String? = null): ExecResult {

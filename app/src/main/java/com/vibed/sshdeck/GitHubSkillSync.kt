@@ -177,7 +177,7 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         body.put("sha", skill.sha)
         val delHeaders = headers(false).toMutableMap().apply { put("Content-Type", "application/json") }
         val res = Http.call("DELETE", contentsUrl(skill.path), delHeaders, body.toString())
-        if (!res.ok) throw IOException("GitHub refused delete (HTTP ${res.code}): ${Http.errorText(res.body)}")
+        if (!res.ok && res.code != 204) throw IOException("GitHub refused delete (HTTP ${res.code}): ${Http.errorText(res.body)}")
         contentCache.remove(skill.sha)
         listFetchedAt = 0L
     }

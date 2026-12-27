@@ -54,10 +54,11 @@ internal object Http {
             builder.header(name, value)
         }
         val body = (jsonBody ?: "").toRequestBody(jsonType)
-        when (method) {
+        when (method.uppercase()) {
             "GET" -> builder.get()
             "POST" -> builder.post(body)
             "PUT" -> builder.put(body)
+            "DELETE" -> if (jsonBody.isNullOrBlank()) builder.delete() else builder.delete(body)
             else -> throw IllegalArgumentException("Unsupported HTTP method $method")
         }
         client.newCall(builder.build()).awaitResponse().use { response ->
