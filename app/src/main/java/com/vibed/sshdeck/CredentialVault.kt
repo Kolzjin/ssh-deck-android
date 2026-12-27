@@ -265,6 +265,10 @@ class CredentialVault(context: Context) {
         get() = getBool("askpass_enabled", true)
         set(value) = putBool("askpass_enabled", value)
 
+    var relaxedGuardrails: Boolean
+        get() = prefs.getBoolean("relaxed_guardrails", false)
+        set(value) = prefs.edit().putBoolean("relaxed_guardrails", value).apply()
+
     var confirmSteps: Boolean
         get() = getBool("confirm_steps", true)
         set(value) = putBool("confirm_steps", value)
