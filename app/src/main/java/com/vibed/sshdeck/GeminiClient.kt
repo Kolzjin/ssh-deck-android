@@ -703,7 +703,7 @@ data class SkillCycleAudit(
             appendLine("Session transcript tail:")
             appendLine(transcript.takeLast(3000))
         }
-        val raw = generateJson(system, user)
+        val raw = generate(system, JSONArray().put(turn("user", user)), true)
         val obj = try { JSONObject(stripFences(raw)) } catch (_: Exception) { return ToolboxCycleAudit(null, emptyList()) }
         val pObj = obj.optJSONObject("proposal")
         val proposal = if (pObj != null && pObj.optBoolean("shouldCreate", false)) {
