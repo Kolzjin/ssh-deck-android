@@ -1521,7 +1521,7 @@ class MainActivity : AppCompatActivity() {
     private fun runInlineBuilderAi() {
         val kind = builderKindSpinner.selectedItem?.toString() ?: "script"
         val name = builderNameBox.text.toString().trim().ifEmpty { "untitled" }
-        val prompt = builderAiPromptBox.text.toString().trim()
+        val prompt = builderNameBox.text.toString().trim()
         val cur = builderLogBox.text.toString()
         if (false) {
             LogBus.system("AI assisted is OFF — edit directly in the box above.")
@@ -1586,96 +1586,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshLibraryTab() {
-        return
-        @Suppress("UNUSED_EXPRESSION")
-        libraryListContainer.removeAllViews()
         val snips = vault.loadSnippets()
-        libraryListContainer.addView(TextView(this).apply {
-            text = "Snippets & Scripts (${snips.size})"
-            setTextColor(fgColor)
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 0, 0, 6)
-        })
-        if (snips.isEmpty()) {
-            libraryListContainer.addView(TextView(this).apply {
-                text = "No snippets saved yet. Use + AI Script / Skill to generate one."
-                setTextColor(mutedColor)
-                textSize = 12f
-                setPadding(0, 0, 0, 12)
-            })
-        } else {
-            for ((i, snip) in snips.withIndex()) {
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(6, 8, 6, 8)
-                }
-                val tv = TextView(this).apply {
-                    text = "⚡  ${snip.name} (${snip.content.length} chars)"
-                    setTextColor(fgColor)
-                    textSize = 12f
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    setOnClickListener {
-                        val kind = if (snip.name.startsWith("script:")) "script" else "snippet"
-                        showAiArtifactDialog(kind, snip.name.removePrefix("script:").removePrefix("snippet:"), snip.content)
-                    }
-                }
-                val delBtn = Button(this).apply {
-                    text = "Delete"
-                    isAllCaps = false
-                    textSize = 11f
-                    setOnClickListener {
-                        val updated = vault.loadSnippets().toMutableList()
-                        if (i in updated.indices) updated.removeAt(i)
-                        vault.saveSnippets(updated)
-                        if (skillSync.isConfigured() && vault.githubPat.isNotBlank()) {
-                            val cleanName = snip.name.removePrefix("script:").removePrefix("snippet:")
-                            lifecycleScope.launch {
-                                try {
-                                    val libEntries = withContext(Dispatchers.IO) { skillSync.listArea(GitHubSkillSync.RepoArea.LIBRARY) }
-                                    val match = libEntries.firstOrNull { it.name.startsWith(cleanName) }
-                                    if (match != null) {
-                                        withContext(Dispatchers.IO) { skillSync.deletePath(match.path, match.sha) }
-                                        LogBus.ok("Deleted ${match.path} from GitHub.")
-                                    }
-                                } catch (_: Exception) { }
-                            }
-                        }
-                        refreshLibraryTab()
-                    }
-                }
-                row.addView(tv)
-                row.addView(delBtn)
-                libraryListContainer.addView(row)
-            }
-        }
-        if (skillSync.isConfigured()) {
-            lifecycleScope.launch {
-                try {
-                    val envFiles = withContext(Dispatchers.IO) { skillSync.listArea(GitHubSkillSync.RepoArea.ENV) }
-                    val archFiles = withContext(Dispatchers.IO) { skillSync.listArea(GitHubSkillSync.RepoArea.ARCHIVE) }
-                    libraryListContainer.addView(TextView(this@MainActivity).apply {
-                        text = "Git Memory Folders: env=${envFiles.size}, archive=${archFiles.size}"
-                        setTextColor(mutedColor)
-                        textSize = 12f
-                        typeface = Typeface.MONOSPACE
-                        setPadding(0, 12, 0, 4)
-                    })
-                    for (ef in envFiles) {
-                        libraryListContainer.addView(makeFileRow("🗺️", "env/${ef.name}", "env") {
-                            lifecycleScope.launch {
-                                try {
-                                    val body = withContext(Dispatchers.IO) { skillSync.read(ef) }
-                                    showAiArtifactDialog("skill", "env/${ef.name}", body)
-                                } catch (e: Exception) {
-                                    LogBus.error("Env read failed: ${e.message}")
-                                }
-                            }
-                        })
-                    }
-                } catch (_: Exception) { }
-            }
+        if (snips.isNotEmpty() && builderLogBox.text.isNullOrBlank()) {
+            val latest = snips.last()
+            builderNameBox.setText(latest.name.removePrefix("script:").removePrefix("snippet:"))
+            builderLogBox.setText(latest.content)
         }
     }
 
