@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v1.0.0-rc1"
+            text = "v1.0.0-rc2"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1065,8 +1065,6 @@ class MainActivity : AppCompatActivity() {
                 agentJob = lifecycleScope.launch {
                     try {
                         val hostSlug = vault.sshHost.ifBlank { "host" }
-                        val envTargetCtx = try { skillSync.readEnvTarget(hostSlug).take(2000) } catch (_: Exception) { "" }
-                        val envStateCtx = try { skillSync.readEnvState(hostSlug).take(2000) } catch (_: Exception) { "" }
                         val localToolboxCtx = buildLocalToolboxContext(text)
                         val skillCtx = withContext(Dispatchers.IO) {
                             val parts = mutableListOf<String>()
@@ -1076,8 +1074,6 @@ class MainActivity : AppCompatActivity() {
                                 val matchedLib = skillSync.consultLibrary(text)
                                 val index = skillSync.buildKnowledgeIndex(hostSlug)
                                 listOf(index, matchedSkills, matchedLib).filter { it.isNotBlank() }.forEach { parts.add(it) }
-                                if (envTargetCtx.isNotBlank()) parts.add("[Host Target Spec: env/$hostSlug.target.md]\n$envTargetCtx")
-                                if (envStateCtx.isNotBlank()) parts.add("[Host Observed State: env/$hostSlug.state.md]\n$envStateCtx")
                             }
                             parts.joinToString("\n\n")
                         }
@@ -1173,26 +1169,6 @@ class MainActivity : AppCompatActivity() {
                                                 val ok = svc.writeFile(rp, body, executable = rp.endsWith(".sh"))
                                                 if (ok) "Deployed ${action.name} to host:$rp" else "Failed to write host:$rp"
                                             }
-                                        }
-                                        "read_env_target" -> {
-                                            val slug = action.name.ifBlank { hostSlug }
-                                            val body = skillSync.readEnvTarget(slug)
-                                            if (body.isBlank()) "No target file for $slug." else "Target (${skillSync.envTargetPath(slug)}):\n${body.take(4000)}"
-                                        }
-                                        "read_env_state" -> {
-                                            val slug = action.name.ifBlank { hostSlug }
-                                            val body = skillSync.readEnvState(slug)
-                                            if (body.isBlank()) "No state file for $slug." else "State (${skillSync.envStatePath(slug)}):\n${body.take(4000)}"
-                                        }
-                                        "save_env_target" -> {
-                                            val slug = action.name.ifBlank { hostSlug }
-                                            val saved = skillSync.writeEnvTarget(slug, action.content)
-                                            "Saved target spec to ${saved.path}"
-                                        }
-                                        "save_env_state" -> {
-                                            val slug = action.name.ifBlank { hostSlug }
-                                            val saved = skillSync.writeEnvState(slug, action.content)
-                                            "Saved observed state to ${saved.path}"
                                         }
                                         else -> "Unknown kb_action: ${action.type}"
                                     }
@@ -2305,28 +2281,20 @@ class MainActivity : AppCompatActivity() {
                         val hostSlug = vault.sshHost.ifBlank { "host" }
                         val hostCtx = buildHostContext()
                         val tail = transcript.takeLast(2000)
-                        val saved = withContext(Dispatchers.IO) {
-                            skillSync.create(targetName, prop.content)
-                        }
-                        val stateSaved = withContext(Dispatchers.IO) {
-                            val prevState = skillSync.readEnvState(hostSlug)
-                            val targetSpec = skillSync.readEnvTarget(hostSlug)
-                            val statePrompt = buildString {
-                                append("Update the OBSERVED STATE file (env/$hostSlug.state.md) after completing goal '$goal' and syncing skill $targetName. Summary: $summary.")
-                                if (targetSpec.isNotBlank()) append(" Compare against desired target spec without altering target intent.")
+                        val (saved, envSaved) = withContext(Dispatchers.IO) {
+                            skillSync.syncSkillAndEnv(targetName, prop.content, hostSlug) { prevEnv ->
+                                gemini.draftOrRefineArtifact(
+                                    "skill",
+                                    "$hostSlug.md",
+                                    "Update Terraform-like host environment map after completing goal '$goal' and syncing skill $targetName. Summary: $summary",
+                                    prevEnv,
+                                    hostCtx,
+                                    tail
+                                )
                             }
-                            val nextState = gemini.draftOrRefineArtifact(
-                                "skill",
-                                "$hostSlug.state.md",
-                                statePrompt,
-                                prevState,
-                                hostCtx,
-                                tail
-                            )
-                            skillSync.writeEnvState(hostSlug, nextState)
                         }
                         LogBus.ok("Created/synced skill ${saved.path} (${prop.reason})")
-                        LogBus.ok("Updated host state map ${stateSaved.path}")
+                        if (envSaved != null) LogBus.ok("Updated host env map ${envSaved.path}")
                     } catch (e: Exception) {
                         LogBus.error("Skill/env sync failed: ${e.message}")
                     }
