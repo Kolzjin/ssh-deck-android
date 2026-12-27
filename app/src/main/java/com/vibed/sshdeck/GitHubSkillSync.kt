@@ -464,4 +464,42 @@ class GitHubSkillSync(private val vault: CredentialVault) {
         val joined = if (sanitized.isEmpty()) "skill" else sanitized.joinToString("/")
         return if (joined.endsWith(".md") || joined.endsWith(".txt") || joined.endsWith(".sh")) joined else "$joined.md"
     }
+
+    fun envTargetPath(hostSlug: String): String {
+        val clean = hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-')
+        val slug = if (clean.isEmpty()) "host" else clean
+        return "env/$slug.target.md"
+    }
+
+    fun envStatePath(hostSlug: String): String {
+        val clean = hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-')
+        val slug = if (clean.isEmpty()) "host" else clean
+        return "env/$slug.state.md"
+    }
+
+    fun readEnvTarget(hostSlug: String): String {
+        val p = envTargetPath(hostSlug)
+        val body = readPath(p)
+        if (body.isNotBlank()) return body
+        // Fallback to legacy <hostSlug>.md if present
+        return readPath("env/${hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-')}.md")
+    }
+
+    fun readEnvState(hostSlug: String): String {
+        val p = envStatePath(hostSlug)
+        val body = readPath(p)
+        if (body.isNotBlank()) return body
+        return readPath("env/${hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-')}.md")
+    }
+
+    fun writeEnvTarget(hostSlug: String, content: String): Skill {
+        val slug = hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-').ifEmpty { "host" }
+        return writeAreaItem(RepoArea.ENV, "$slug.target", content, ".md")
+    }
+
+    fun writeEnvState(hostSlug: String, content: String): Skill {
+        val slug = hostSlug.trim().lowercase().replace(Regex("[^a-z0-9._-]+"), "-").trim('-').ifEmpty { "host" }
+        return writeAreaItem(RepoArea.ENV, "$slug.state", content, ".md")
+    }
+
 }
