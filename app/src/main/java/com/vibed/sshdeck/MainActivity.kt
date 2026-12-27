@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v0.9.25"
+            text = "v0.9.26"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -403,55 +403,45 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
 
-        val modeWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, 8)
-        }
-        val modeBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val modeButtons = HashMap<Mode, Button>()
-        fun refreshModeButtons() {
-            Mode.entries.forEach { entry ->
-                modeButtons[entry]?.let { btn -> styleActionButton(btn, active = (entry == mode)) }
-            }
-        }
-        Mode.entries.forEach { m ->
-            val b = Button(this).apply {
-                text = m.label
-                isAllCaps = false
-                textSize = 12f
-                minWidth = 0
-                minimumWidth = 0
-                setPadding(24, 10, 24, 10)
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1f
-                ).apply { rightMargin = 6 }
-                setOnClickListener {
-                    mode = m
-                    refreshModeButtons()
-                }
-            }
-            modeButtons[m] = b
-            modeBar.addView(b)
-        }
-        refreshModeButtons()
-        modeWrap.addView(modeBar)
-
-        val controlsBar = LinearLayout(this).apply {
+        val modeBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 8)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 6 }
+            )
         }
+        val modeSwitchBtn = Button(this).apply {
+            text = mode.label
+            isAllCaps = false
+            textSize = 12f
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(16, 10, 16, 10)
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply { rightMargin = 6 }
+            setOnClickListener {
+                mode = if (mode == Mode.AI_CMD) Mode.AGENT else Mode.AI_CMD
+                text = mode.label
+                styleActionButton(this, active = (mode == Mode.AGENT))
+                LogBus.system("Mode: ${mode.label}")
+            }
+        }
+        styleActionButton(modeSwitchBtn, active = (mode == Mode.AGENT))
+        modeBar.addView(modeSwitchBtn)
+
         stepsButton = Button(this).apply {
             text = "Steps: ${vault.maxSteps}"
             isAllCaps = false
             textSize = 12f
+            maxLines = 1
             minWidth = 0
             minimumWidth = 0
-            setPadding(24, 10, 24, 10)
+            setPadding(16, 10, 16, 10)
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -460,23 +450,24 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showMaxStepsDialog() }
         }
         styleActionButton(stepsButton!!, active = false)
-        controlsBar.addView(stepsButton)
+        modeBar.addView(stepsButton)
 
         val guardrailBtn = Button(this).apply {
-            text = if (vault.relaxedGuardrails) "Guardrails: Destructive Only" else "Guardrails: All"
+            text = if (vault.relaxedGuardrails) "Guard: Destructive" else "Guard: All"
             isAllCaps = false
             textSize = 12f
+            maxLines = 1
             minWidth = 0
             minimumWidth = 0
-            setPadding(24, 10, 24, 10)
+            setPadding(16, 10, 16, 10)
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                1.4f
+                1.25f
             )
             setOnClickListener {
                 vault.relaxedGuardrails = !vault.relaxedGuardrails
-                text = if (vault.relaxedGuardrails) "Guardrails: Destructive Only" else "Guardrails: All"
+                text = if (vault.relaxedGuardrails) "Guard: Destructive" else "Guard: All"
                 styleActionButton(this, active = vault.relaxedGuardrails)
                 LogBus.system(
                     if (vault.relaxedGuardrails)
@@ -487,9 +478,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         styleActionButton(guardrailBtn, active = vault.relaxedGuardrails)
-        controlsBar.addView(guardrailBtn)
-        modeWrap.addView(controlsBar)
-        col.addView(modeWrap)
+        modeBar.addView(guardrailBtn)
+        col.addView(modeBar)
 
         consoleView = TextView(this).apply {
             setTextColor(fgColor)
