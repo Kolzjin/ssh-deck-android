@@ -36,6 +36,8 @@ import java.util.concurrent.TimeUnit
 
 data class ExecResult(val exitCode: Int?, val output: String)
 
+data class RemoteEntry(val name: String, val isDirectory: Boolean, val size: Long)
+
 enum class ConnectionState {
     DISCONNECTED,
     CONNECTING,
@@ -220,6 +222,133 @@ class SshDeckService : Service() {
         } finally {
             try {
                 session?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Runs a command over SSH; if [sudoPassword] is supplied, pipes it safely via stdin
+     * to `sudo -S -p ''` without writing a helper script or password to Pi disk.
+     */
+    suspend fun execWithAskpass(command: String, sudoPassword: String?): ExecResult {
+        val secret = sudoPassword?.takeIf { it.isNotEmpty() } ?: return exec(command)
+        val b64 = android.util.Base64.encodeToString(secret.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val wrapped = "printf '%s' '$b64' | base64 -d | sudo -S -p '' sh -c " + shellQuote(command)
+        return exec(wrapped)
+    }
+
+    suspend fun execGitWithToken(command: String, githubUser: String = "x-access-token", githubPat: String? = null): ExecResult {
+        val token = githubPat?.takeIf { it.isNotBlank() } ?: vault.githubPat.takeIf { it.isNotBlank() }
+        if (token == null) return exec(command)
+        val userB64 = android.util.Base64.encodeToString(githubUser.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val tokB64 = android.util.Base64.encodeToString(token.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val repoSlug = vault.skillRepo.trim().trim('/')
+        val helper = """
+            ASK_SCRIPT=$(mktemp /tmp/sshdeck_ask_XXXXXX.sh)
+            CRED_FILE=$(mktemp /tmp/sshdeck_cred_XXXXXX)
+            cat << 'EOF_ASK' > "${'$'}ASK_SCRIPT"
+#!/bin/sh
+case "$1" in
+  *Username*) printf '%s
+' '$userB64' | base64 -d ;;
+  *)          printf '%s
+' '$tokB64' | base64 -d ;;
+esac
+EOF_ASK
+            chmod 700 "${'$'}ASK_SCRIPT"
+            printf 'https://%s:%s@github.com
+' "$(printf '%s' '$userB64' | base64 -d)" "$(printf '%s' '$tokB64' | base64 -d)" > "${'$'}CRED_FILE"
+            chmod 600 "${'$'}CRED_FILE"
+            trap 'rm -f "${'$'}ASK_SCRIPT" "${'$'}CRED_FILE"' EXIT
+            export GIT_ASKPASS="${'$'}ASK_SCRIPT"
+            export SSH_ASKPASS="${'$'}ASK_SCRIPT"
+            export GIT_TERMINAL_PROMPT=0
+            export GCM_INTERACTIVE=never
+            export GIT_CONFIG_COUNT=4
+            export GIT_CONFIG_KEY_0="credential.helper"
+            export GIT_CONFIG_VALUE_0="store --file=${'$'}CRED_FILE"
+            export GIT_CONFIG_KEY_1="core.askPass"
+            export GIT_CONFIG_VALUE_1="${'$'}ASK_SCRIPT"
+            export GIT_CONFIG_KEY_2="url.https://github.com/.insteadOf"
+            export GIT_CONFIG_VALUE_2="git@github.com:"
+            export GIT_CONFIG_KEY_3="url.https://github.com/.insteadOf"
+            export GIT_CONFIG_VALUE_3="ssh://git@github.com/"
+            """ + command
+        return exec(helper)
+    }
+
+    private fun shellQuote(text: String): String = "'" + text.replace("'", "'\\''") + "'"
+
+    suspend fun listDir(path: String): List<RemoteEntry> = withContext(Dispatchers.IO) {
+        val client = sshClient
+        if (client == null || !client.isConnected || !client.isAuthenticated) {
+            return@withContext emptyList()
+        }
+        var sftp: net.schmizz.sshj.sftp.SFTPClient? = null
+        try {
+            sftp = client.newSFTPClient()
+            sftp.ls(path).map { info ->
+                RemoteEntry(
+                    name = info.name,
+                    isDirectory = info.isDirectory,
+                    size = info.attributes.size
+                )
+            }
+        } finally {
+            try {
+                sftp?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun readFile(path: String, maxBytes: Long = 262_144L): String = withContext(Dispatchers.IO) {
+        val client = sshClient
+        if (client == null || !client.isConnected || !client.isAuthenticated) {
+            return@withContext "Not connected."
+        }
+        var sftp: net.schmizz.sshj.sftp.SFTPClient? = null
+        try {
+            sftp = client.newSFTPClient()
+            val attrs = sftp.stat(path)
+            if (attrs.size > maxBytes) {
+                return@withContext "File too large (${attrs.size} bytes > $maxBytes limit)."
+            }
+            val tmp = File(cacheDir, "sftp_read_tmp")
+            try {
+                sftp.get(path, tmp.absolutePath)
+                tmp.readText(Charsets.UTF_8)
+            } finally {
+                tmp.delete()
+            }
+        } finally {
+            try {
+                sftp?.close()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun writeFile(path: String, content: String, executable: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val client = sshClient
+        if (client == null || !client.isConnected || !client.isAuthenticated) {
+            return@withContext false
+        }
+        var sftp: net.schmizz.sshj.sftp.SFTPClient? = null
+        val tmp = File(cacheDir, "sftp_write_tmp")
+        try {
+            tmp.writeText(content, Charsets.UTF_8)
+            sftp = client.newSFTPClient()
+            sftp.put(tmp.absolutePath, path)
+            if (executable) {
+                sftp.chmod(path, 0b111_101_101) // 0755
+            }
+            true
+        } finally {
+            tmp.delete()
+            try {
+                sftp?.close()
             } catch (_: Exception) {
             }
         }
