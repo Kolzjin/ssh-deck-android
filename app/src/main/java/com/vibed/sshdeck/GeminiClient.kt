@@ -397,7 +397,8 @@ data class SkillCycleAudit(
                 return "Stopped by user."
             }
             step++
-            if (step > 0 && step % 5 == 0 && skillLookup != null) {
+            val checkInterval = vault.skillCheckInterval.coerceAtLeast(1)
+            if (step > 0 && step % checkInterval == 0 && skillLookup != null) {
                 val extraSkills = try {
                     skillLookup(goal, contents.toString().takeLast(2000))
                 } catch (_: Exception) { "" }

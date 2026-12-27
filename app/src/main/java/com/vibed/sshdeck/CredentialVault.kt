@@ -257,6 +257,14 @@ class CredentialVault(context: Context) {
         get() = getBool("auto_connect", false)
         set(value) = putBool("auto_connect", value)
 
+    var skillCheckInterval: Int
+        get() = prefs.getInt("skill_check_interval", 5).coerceIn(1, 50)
+        set(value) = prefs.edit().putInt("skill_check_interval", value.coerceIn(1, 50)).apply()
+
+    var skillCreationMinSteps: Int
+        get() = prefs.getInt("skill_creation_min_steps", 5).coerceIn(1, 100)
+        set(value) = prefs.edit().putInt("skill_creation_min_steps", value.coerceIn(1, 100)).apply()
+
     var maxSteps: Int
         get() = getInt("max_steps", 8)
         set(value) = putString("max_steps", value.coerceIn(1, 200).toString())

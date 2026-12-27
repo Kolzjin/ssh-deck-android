@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v0.9.22"
+            text = "v0.9.24"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -403,7 +403,10 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
 
-        val modeScroll = HorizontalScrollView(this).apply { setPadding(0, 0, 0, 8) }
+        val modeScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 0, 0, 8)
+        }
         val modeBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val modeButtons = HashMap<Mode, Button>()
         fun refreshModeButtons() {
@@ -438,12 +441,14 @@ class MainActivity : AppCompatActivity() {
         styleActionButton(stepsButton!!, active = false)
         modeBar.addView(stepsButton)
         val guardrailBtn = Button(this).apply {
-            text = if (vault.relaxedGuardrails) "Guardrails: Destructive Only" else "Guardrails: All"
+            text = if (vault.relaxedGuardrails) "Guard: Destructive" else "Guard: All"
             isAllCaps = false
             textSize = 12f
+            maxLines = 1
+            setPadding(24, 0, 24, 0)
             setOnClickListener {
                 vault.relaxedGuardrails = !vault.relaxedGuardrails
-                text = if (vault.relaxedGuardrails) "Guardrails: Destructive Only" else "Guardrails: All"
+                text = if (vault.relaxedGuardrails) "Guard: Destructive" else "Guard: All"
                 styleActionButton(this, active = vault.relaxedGuardrails)
                 LogBus.system(
                     if (vault.relaxedGuardrails)
@@ -467,6 +472,8 @@ class MainActivity : AppCompatActivity() {
         }
         consoleScroll = ScrollView(this).apply {
             background = cardDrawable()
+            clipToOutline = true
+            setPadding(4, 4, 4, 4)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             addView(consoleView)
         }
