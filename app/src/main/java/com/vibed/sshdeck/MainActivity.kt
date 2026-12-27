@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v0.9.18"
+            text = "v0.9.22"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -437,6 +437,24 @@ class MainActivity : AppCompatActivity() {
         }
         styleActionButton(stepsButton!!, active = false)
         modeBar.addView(stepsButton)
+        val guardrailBtn = Button(this).apply {
+            text = if (vault.relaxedGuardrails) "Guardrails: Destructive Only" else "Guardrails: All"
+            isAllCaps = false
+            textSize = 12f
+            setOnClickListener {
+                vault.relaxedGuardrails = !vault.relaxedGuardrails
+                text = if (vault.relaxedGuardrails) "Guardrails: Destructive Only" else "Guardrails: All"
+                styleActionButton(this, active = vault.relaxedGuardrails)
+                LogBus.system(
+                    if (vault.relaxedGuardrails)
+                        "Relaxed guardrails ON: only destructive commands trigger approval."
+                    else
+                        "Strict guardrails ON: network, git, sudo, mutations, and destructive commands trigger approval."
+                )
+            }
+        }
+        styleActionButton(guardrailBtn, active = vault.relaxedGuardrails)
+        modeBar.addView(guardrailBtn)
         modeScroll.addView(modeBar)
         col.addView(modeScroll)
 
@@ -1044,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
                             sftpContext = sftpCtx,
                             hostContext = buildHostContext(),
                             handle = handle,
-                            approve = { cmd -> if (vault.confirmSteps) confirmCommand(cmd) else true },
+                            approve = { cmd -> confirmCommand(cmd) },
                             execute = { cmd ->
                                 val isGitCmd = Regex("""(?:^|[;&|]\s*|\bcd\s+[^;&|]+&&\s*)git\b""").containsMatchIn(cmd.trim())
                                 if (isGitCmd && vault.githubPat.isNotBlank()) {
@@ -2471,6 +2489,10 @@ class MainActivity : AppCompatActivity() {
             text = "Confirm agent steps"
             isChecked = vault.confirmSteps
         }
+        val relaxedCb = CheckBox(this).apply {
+            text = "Relaxed guardrails (only destructive prompts)"
+            isChecked = vault.relaxedGuardrails
+        }
         val keepAliveCb = CheckBox(this).apply {
             text = "Keep-Alive wake lock"
             isChecked = vault.keepAlive
@@ -2480,7 +2502,7 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_NUMBER
             setText(vault.maxSteps.toString())
         }
-        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, maxStepsEt, askpassCb, confirmCb, keepAliveCb).forEach { box.addView(it) }
+        listOf(hostEt, userEt, passEt, geminiEt, repoEt, patEt, maxStepsEt, askpassCb, confirmCb, relaxedCb, keepAliveCb).forEach { box.addView(it) }
 
         val scroll = ScrollView(this).apply { addView(box) }
         AlertDialog.Builder(this)
@@ -2500,6 +2522,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 vault.askpassEnabled = askpassCb.isChecked
                 vault.confirmSteps = confirmCb.isChecked
+                vault.relaxedGuardrails = relaxedCb.isChecked
                 vault.keepAlive = keepAliveCb.isChecked
                 vault.syncActiveHostFromSettings()
                 renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)

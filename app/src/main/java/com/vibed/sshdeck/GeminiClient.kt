@@ -54,6 +54,27 @@ internal fun stripFences(text: String): String {
     }
     return t.trim()
 }
+internal fun destructiveCommandReason(command: String): String? {
+    val low = command.lowercase()
+    if (Regex("""\b(rm|rmdir|dd|mkfs|fdisk|parted|wipefs|shutdown|reboot|poweroff|halt|systemctl\s+(stop|restart|reload|disable|mask)|service\s+\S+\s+(stop|restart|reload)|pkill|killall|chmod\s+(-r\s+)?777|chown\s+-r|truncate|shred)\b""").containsMatchIn(low)) {
+        return "Destructive or system-state change"
+    }
+    return null
+}
+
+internal fun commandApprovalReason(command: String, allowedRepo: String = "", relaxedGuardrails: Boolean = false): String? {
+    destructiveCommandReason(command)?.let { return it }
+    if (relaxedGuardrails) return null
+    isRiskyNetworkOrGitCommand(command, allowedRepo)?.let { return "Guardrail: $it" }
+    val low = command.lowercase()
+    if (Regex("""\bsudo\b""").containsMatchIn(low)) return "Privileged execution (sudo)"
+    if (Regex("""(^|[;&|]\s*)(>|>>)\s*/(etc|boot|usr|var|sys|proc|dev)/""").containsMatchIn(low) ||
+        Regex("""\b(tee|sed\s+-i|perl\s+-pi|python3?\s+-c.*open\()""").containsMatchIn(low)) {
+        return "File or config mutation"
+    }
+    return null
+}
+
 internal fun isRiskyNetworkOrGitCommand(command: String, allowedRepo: String = ""): String? {
     val low = command.lowercase()
     val repoSlug = allowedRepo.trim().trim('/').lowercase()
@@ -395,22 +416,27 @@ data class SkillCycleAudit(
             val reply = try {
                 generate(system, contents, true)
             } catch (e: GeminiException) {
-                if (e.message?.contains("empty answer", ignoreCase = true) == true ||
+                val isEmpty = e.message?.contains("empty answer", ignoreCase = true) == true ||
                     e.message?.contains("no answer", ignoreCase = true) == true
-                ) {
+                if (isEmpty) {
                     LogBus.system("Empty model response on step $step; retrying with explicit JSON nudge…")
                     contents.put(
                         turn(
                             "user",
-                            "Your previous reply was empty. Reply with a valid JSON object: {\"thought\": \"...\", \"command\": \"...\", \"done\": false, \"summary\": \"\"}."
+                            "Your previous reply was empty. Reply with a valid JSON object: {\"thought\": \"...\", \"command\": \"...\", \"done\": false, \"summary\": \"...\"}."
                         )
                     )
                     try {
                         generate(system, contents, true)
-                    } catch (e2: GeminiException) {
-                        val fallback = "Agent received repeated empty responses after step ${step - 1}."
-                        LogBus.error("$fallback (${e2.message})")
-                        return fallback
+                    } catch (_: GeminiException) {
+                        LogBus.system("Retry still empty on step $step; trying plain-text JSON fallback…")
+                        try {
+                            generate(system, contents, false)
+                        } catch (e3: GeminiException) {
+                            val fallback = "Agent received repeated empty responses after step ${step - 1}."
+                            LogBus.error("$fallback (${e3.message})")
+                            return fallback
+                        }
                     }
                 } else {
                     throw e
@@ -460,12 +486,19 @@ data class SkillCycleAudit(
                 LogBus.system("Agent stopped.")
                 return "Stopped by user."
             }
-            val riskReason = isRiskyNetworkOrGitCommand(command, vault.skillRepo)
-            val approved = if (riskReason != null) {
-                LogBus.system("Guardrail: $riskReason requires explicit approval.")
-                approve("[GUARDRAIL: $riskReason]\n$command")
+            val approvalReason = commandApprovalReason(command, vault.skillRepo, vault.relaxedGuardrails)
+            val approved = if (vault.confirmSteps) {
+                if (approvalReason != null) {
+                    LogBus.system("$approvalReason requires approval.")
+                    approve("[$approvalReason]\n$command")
+                } else {
+                    approve(command)
+                }
+            } else if (approvalReason != null) {
+                LogBus.system("$approvalReason requires approval.")
+                approve("[$approvalReason]\n$command")
             } else {
-                approve(command)
+                true
             }
             if (!approved) {
                 LogBus.system("Command skipped. Asking the agent for another approach.")
