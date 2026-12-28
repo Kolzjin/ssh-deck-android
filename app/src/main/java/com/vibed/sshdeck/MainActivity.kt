@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v1.0.6"
+            text = "v1.0.7"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1322,7 +1322,7 @@ class MainActivity : AppCompatActivity() {
                     host = hostVal,
                     port = portEt.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22,
                     user = userEt.text.toString().trim().ifEmpty { "root" },
-                    auth = authOptions.getOrElse(authEt.selectedItemPosition) { "password" },
+                    auth = authEt.text.toString().trim().ifEmpty { "password" },
                     password = passEt.text.toString(),
                     key = keyEt.text.toString(),
                     passphrase = passPhraseEt.text.toString(),
