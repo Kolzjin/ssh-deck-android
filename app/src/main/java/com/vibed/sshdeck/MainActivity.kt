@@ -13,6 +13,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.CountDownTimer
 import android.os.IBinder
 import android.text.InputType
 import android.view.Gravity
@@ -258,7 +259,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v1.0.13"
+            text = "v1.0.16"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1452,37 +1453,64 @@ class MainActivity : AppCompatActivity() {
 
 
     private fun needsAskpass(res: ExecResult): Boolean {
-        if (res.exitCode == 0) return false
-        val low = res.output.lowercase()
+        val low = (res.stderr + "
+" + res.stdout).lowercase()
         return low.contains("sudo: a password is required") ||
             low.contains("sudo: no tty present") ||
+            low.contains("sorry, try again") ||
+            low.contains("incorrect password") ||
+            low.contains("authentication failure") ||
             low.contains("password:") ||
-            low.contains("passphrase") ||
             low.contains("askpass")
     }
 
-    private suspend fun promptAskpass(promptText: String): String? = suspendCancellableCoroutine { cont ->
-        val input = EditText(this).apply {
-            hint = "Enter sudo / askpass secret"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    private suspend fun promptAskpass(promptText: String, timeoutSeconds: Long = 600L): String? =
+        suspendCancellableCoroutine { cont ->
+            val input = EditText(this).apply {
+                hint = "Enter sudo / askpass secret"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            var timer: CountDownTimer? = null
+            var settled = false
+            fun finish(value: String?) {
+                if (settled) return
+                settled = true
+                timer?.cancel()
+                if (cont.isActive) cont.resume(value)
+            }
+            val dialog = AlertDialog.Builder(this)
+                .setTitle("Sudo Password (${timeoutSeconds}s)")
+                .setMessage(promptText)
+                .setView(input)
+                .setPositiveButton("Send") { _, _ -> finish(input.text.toString()) }
+                .setNegativeButton("Cancel") { _, _ -> finish(null) }
+                .setOnCancelListener { finish(null) }
+                .setOnDismissListener { finish(null) }
+                .create()
+            timer = object : CountDownTimer(timeoutSeconds * 1000L, 1000L) {
+                override fun onTick(millisUntilFinished: Long) {
+                    val totalSecs = (millisUntilFinished / 1000L).coerceAtLeast(0L)
+                    val label = if (totalSecs >= 60L) {
+                        val mins = totalSecs / 60L
+                        val secs = totalSecs % 60L
+                        "${mins}m ${secs.toString().padStart(2, '0')}s left"
+                    } else {
+                        "${totalSecs}s left"
+                    }
+                    dialog.setTitle("Sudo Password ($label)")
+                }
+                override fun onFinish() {
+                    dialog.dismiss()
+                    finish(null)
+                }
+            }
+            cont.invokeOnCancellation {
+                timer?.cancel()
+                dialog.dismiss()
+            }
+            dialog.show()
+            timer.start()
         }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("SSH_ASKPASS Prompt")
-            .setMessage(promptText)
-            .setView(input)
-            .setPositiveButton("Send") { _, _ ->
-                if (cont.isActive) cont.resume(input.text.toString())
-            }
-            .setNegativeButton("Cancel") { _, _ ->
-                if (cont.isActive) cont.resume(null)
-            }
-            .setOnCancelListener {
-                if (cont.isActive) cont.resume(null)
-            }
-            .create()
-        cont.invokeOnCancellation { dialog.dismiss() }
-        dialog.show()
-    }
 
     private fun enforceSudoAskpassFlag(command: String): String {
         val sanitized = command
@@ -1498,32 +1526,23 @@ class MainActivity : AppCompatActivity() {
     private suspend fun execCommandWithAskpass(svc: SshDeckService, command: String): ExecResult {
         val safeCommand = enforceSudoAskpassFlag(command)
         val hasSudo = Regex("""\bsudo\b""").containsMatchIn(safeCommand)
-        val hostSecret = vault.sshPassword.takeIf { it.isNotEmpty() }
-        val cachedSecret = sessionAskpassSecret?.takeIf { it.isNotEmpty() } ?: hostSecret
-
-        if (vault.askpassEnabled && cachedSecret != null && hasSudo) {
-            val cachedRes = svc.execWithAskpass(safeCommand, cachedSecret)
-            if (!needsAskpass(cachedRes)) {
-                sessionAskpassSecret = cachedSecret
-                return cachedRes
-            }
-            sessionAskpassSecret = null
+        if (!vault.askpassEnabled || !hasSudo) {
+            return svc.exec(safeCommand)
         }
-
-        var res = svc.exec(safeCommand)
-        if (!vault.askpassEnabled || !needsAskpass(res)) return res
-
-        var secret = sessionAskpassSecret ?: hostSecret
+        val promptLabel = "Sudo authentication required:\n$safeCommand"
+        val secret = promptAskpass(promptLabel, timeoutSeconds = 600L)
         if (secret.isNullOrEmpty()) {
-            secret = promptAskpass("Command requested authentication:\n$safeCommand")
-            if (secret.isNullOrEmpty()) return res
-            sessionAskpassSecret = secret
+            return ExecResult(
+                stdout = "",
+                stderr = "sudo askpass cancelled or timed out",
+                exitCode = 1
+            )
         }
-
-        res = svc.execWithAskpass(safeCommand, secret)
-        if (needsAskpass(res)) {
+        sessionAskpassSecret = secret
+        var res = svc.execWithAskpass(safeCommand, secret)
+        if (res.exitCode != 0 && needsAskpass(res)) {
             sessionAskpassSecret = null
-            val retrySecret = promptAskpass("Previous secret was rejected. Retry for:\n$safeCommand")
+            val retrySecret = promptAskpass("Password rejected. Retry (${safeCommand}):", timeoutSeconds = 600L)
             if (!retrySecret.isNullOrEmpty()) {
                 sessionAskpassSecret = retrySecret
                 res = svc.execWithAskpass(safeCommand, retrySecret)

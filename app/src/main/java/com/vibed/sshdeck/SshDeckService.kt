@@ -242,7 +242,7 @@ class SshDeckService : Service() {
         val b64Helper = Base64.encodeToString(helperScript.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val askpassScript = """
             TMP_ASK=$(mktemp /tmp/sshdeck_askpass_XXXXXX)
-            printf '%s' '%s' | base64 -d > "\${'$'}TMP_ASK"
+            printf '%s' '__B64_HELPER__' | base64 -d > "\${'$'}TMP_ASK"
             chmod 700 "\${'$'}TMP_ASK"
             if [ ! -s "\${'$'}TMP_ASK" ]; then
               rm -f "\${'$'}TMP_ASK"
@@ -252,8 +252,10 @@ class SshDeckService : Service() {
             export SUDO_ASKPASS="\${'$'}TMP_ASK"
             export SSH_ASKPASS="\${'$'}TMP_ASK"
             export SSH_ASKPASS_REQUIRE=force
-            %s
-        """.trimIndent().format(b64Helper, command)
+            __CMD__
+        """.trimIndent()
+            .replace("__B64_HELPER__", b64Helper)
+            .replace("__CMD__", command)
         return exec("sh -c " + shellQuote(askpassScript))
     }
 
