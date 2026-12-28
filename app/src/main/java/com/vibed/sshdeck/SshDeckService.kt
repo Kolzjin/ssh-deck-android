@@ -232,25 +232,25 @@ class SshDeckService : Service() {
      * Runs a command over SSH; if [sudoPassword] is supplied, pipes it safely via stdin
      * to `sudo -S -p ''` without writing a helper script or password to Pi disk.
      */
-suspend fun execWithAskpass(command: String, sudoPassword: String?): ExecResult {
+    suspend fun execWithAskpass(command: String, sudoPassword: String?): ExecResult {
         val secret = sudoPassword?.takeIf { it.isNotEmpty() } ?: return exec(command)
         val b64Secret = Base64.encodeToString(secret.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        val helperScript = """#!/bin/sh
-printf '%s
-' "${'$'}(printf '%s' '$b64Secret' | base64 -d)"
-"""
+        val helperScript = listOf(
+            "#!/bin/sh",
+            "printf '%s\\n' \"\$(printf '%s' '$b64Secret' | base64 -d)\""
+        ).joinToString("\n") + "\n"
         val b64Helper = Base64.encodeToString(helperScript.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val askpassScript = """
             TMP_ASK=$(mktemp /tmp/sshdeck_askpass_XXXXXX)
-            printf '%s' '%s' | base64 -d > "${'$'}TMP_ASK"
-            chmod 700 "${'$'}TMP_ASK"
-            if [ ! -s "${'$'}TMP_ASK" ]; then
-              rm -f "${'$'}TMP_ASK"
+            printf '%s' '%s' | base64 -d > "\${'$'}TMP_ASK"
+            chmod 700 "\${'$'}TMP_ASK"
+            if [ ! -s "\${'$'}TMP_ASK" ]; then
+              rm -f "\${'$'}TMP_ASK"
               exit 1
             fi
-            trap 'rm -f "${'$'}TMP_ASK"' EXIT
-            export SUDO_ASKPASS="${'$'}TMP_ASK"
-            export SSH_ASKPASS="${'$'}TMP_ASK"
+            trap 'rm -f "\${'$'}TMP_ASK"' EXIT
+            export SUDO_ASKPASS="\${'$'}TMP_ASK"
+            export SSH_ASKPASS="\${'$'}TMP_ASK"
             export SSH_ASKPASS_REQUIRE=force
             %s
         """.trimIndent().format(b64Helper, command)
