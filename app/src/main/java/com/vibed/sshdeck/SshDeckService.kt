@@ -234,20 +234,25 @@ class SshDeckService : Service() {
      */
         suspend fun execWithAskpass(command: String, sudoPassword: String?): ExecResult {
         val secret = sudoPassword?.takeIf { it.isNotEmpty() } ?: return exec(command)
-        val b64 = Base64.encodeToString(secret.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val b64Secret = Base64.encodeToString(secret.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val helperScript = "#!/bin/sh
+printf '%s\n' \"\$(printf '%s' '$b64Secret' | base64 -d)\"
+"
+        val b64Helper = Base64.encodeToString(helperScript.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val askpassScript = """
             TMP_ASK=$(mktemp /tmp/sshdeck_askpass_XXXXXX)
+            printf '%s' '%s' | base64 -d > "${'$'}TMP_ASK"
             chmod 700 "${'$'}TMP_ASK"
-            printf '#!/bin/sh
-printf "%%s
-" "$(printf "%%s" "%s" | base64 -d)"
-' '%s' > "${'$'}TMP_ASK"
+            if [ ! -s "${'$'}TMP_ASK" ]; then
+              rm -f "${'$'}TMP_ASK"
+              exit 1
+            fi
             trap 'rm -f "${'$'}TMP_ASK"' EXIT
             export SUDO_ASKPASS="${'$'}TMP_ASK"
             export SSH_ASKPASS="${'$'}TMP_ASK"
             export SSH_ASKPASS_REQUIRE=force
             %s
-        """.trimIndent().format(b64, b64, command)
+        """.trimIndent().format(b64Helper, command)
         return exec("sh -c " + shellQuote(askpassScript))
     }
 
