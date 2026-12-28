@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v1.0.7"
+            text = "v1.0.8"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1485,40 +1485,48 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enforceSudoAskpassFlag(command: String): String {
-        val trimmed = command.trimStart()
-        if (trimmed.startsWith("sudo ") && !Regex("""(^|\s)-[A-Za-z]*A""").containsMatchIn(command)) {
-            return command.replaceFirst(Regex("""\bsudo\b"""), "sudo -A")
+        val sanitized = command
+            .replace(Regex("""(?i)echo\s+[^|;]+\|\s*sudo\s+-S\b"""), "sudo -A")
+            .replace(Regex("""\bsudo\s+-S\b"""), "sudo -A")
+        val trimmed = sanitized.trimStart()
+        if (trimmed.startsWith("sudo ") && !Regex("""(^|\s)-[A-Za-z]*A""").containsMatchIn(sanitized)) {
+            return sanitized.replaceFirst(Regex("""\bsudo\b"""), "sudo -A")
         }
-        return command
+        return sanitized
     }
 
     private suspend fun execCommandWithAskpass(svc: SshDeckService, command: String): ExecResult {
-        val cachedSecret = sessionAskpassSecret?.takeIf { it.isNotEmpty() }
-        if (vault.askpassEnabled && cachedSecret != null && Regex("""\bsudo\b""").containsMatchIn(command)) {
-            val sudoCmd = enforceSudoAskpassFlag(command)
-            var cachedRes = svc.execWithAskpass(sudoCmd, cachedSecret)
-            if (!needsAskpass(cachedRes)) return cachedRes
+        val safeCommand = enforceSudoAskpassFlag(command)
+        val hasSudo = Regex("""\bsudo\b""").containsMatchIn(safeCommand)
+        val hostSecret = vault.sshPassword.takeIf { it.isNotEmpty() }
+        val cachedSecret = sessionAskpassSecret?.takeIf { it.isNotEmpty() } ?: hostSecret
+
+        if (vault.askpassEnabled && cachedSecret != null && hasSudo) {
+            val cachedRes = svc.execWithAskpass(safeCommand, cachedSecret)
+            if (!needsAskpass(cachedRes)) {
+                sessionAskpassSecret = cachedSecret
+                return cachedRes
+            }
             sessionAskpassSecret = null
         }
 
-        var res = svc.exec(command)
+        var res = svc.exec(safeCommand)
         if (!vault.askpassEnabled || !needsAskpass(res)) return res
 
-        var secret = sessionAskpassSecret
+        var secret = sessionAskpassSecret ?: hostSecret
         if (secret.isNullOrEmpty()) {
-            secret = promptAskpass("Command requested authentication:\n$command")
+            secret = promptAskpass("Command requested authentication:\n$safeCommand")
             if (secret.isNullOrEmpty()) return res
             sessionAskpassSecret = secret
         }
 
-        val retryCmd = enforceSudoAskpassFlag(command)
-        res = svc.execWithAskpass(retryCmd, secret)
+        res = svc.execWithAskpass(safeCommand, secret)
         if (needsAskpass(res)) {
             sessionAskpassSecret = null
-            val retrySecret = promptAskpass("Previous secret was rejected. Retry for:\n$command")
+            val retrySecret = promptAskpass("Previous secret was rejected. Retry for:\n$safeCommand")
             if (!retrySecret.isNullOrEmpty()) {
                 sessionAskpassSecret = retrySecret
-                res = svc.execWithAskpass(retryCmd, retrySecret)
+                res = svc.execWithAskpass(safeCommand, retrySecret)
             }
         }
         return res
