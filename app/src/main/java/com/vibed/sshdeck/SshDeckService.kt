@@ -232,7 +232,7 @@ class SshDeckService : Service() {
      * Runs a command over SSH; if [sudoPassword] is supplied, pipes it safely via stdin
      * to `sudo -S -p ''` without writing a helper script or password to Pi disk.
      */
-        suspend fun execWithAskpass(command: String, sudoPassword: String?): ExecResult {
+    suspend fun execWithAskpass(command: String, sudoPassword: String?): ExecResult {
         val secret = sudoPassword?.takeIf { it.isNotEmpty() } ?: return exec(command)
         val b64Secret = Base64.encodeToString(secret.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val helperScript = "#!/bin/sh
