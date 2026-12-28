@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v1.0.3"
+            text = "v1.0.6"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1281,7 +1281,10 @@ class MainActivity : AppCompatActivity() {
             setText((existing?.port ?: 22).toString())
         }
         val userEt = EditText(this).apply { hint = "SSH User"; setText(existing?.user ?: "pi") }
-        val authEt = EditText(this).apply { hint = "Auth (password or key)"; setText(existing?.auth ?: "password") }
+        val authEt = EditText(this).apply {
+            hint = "Auth (password or key)"
+            setText(existing?.auth?.takeIf { it.isNotBlank() } ?: "password")
+        }
         val passEt = EditText(this).apply {
             hint = "SSH Password"
             setText(existing?.password ?: "")
@@ -1319,7 +1322,7 @@ class MainActivity : AppCompatActivity() {
                     host = hostVal,
                     port = portEt.text.toString().trim().toIntOrNull()?.coerceIn(1, 65535) ?: 22,
                     user = userEt.text.toString().trim().ifEmpty { "root" },
-                    auth = if (authEt.text.toString().trim().equals("key", true)) "key" else "password",
+                    auth = authOptions.getOrElse(authEt.selectedItemPosition) { "password" },
                     password = passEt.text.toString(),
                     key = keyEt.text.toString(),
                     passphrase = passPhraseEt.text.toString(),
@@ -1330,6 +1333,7 @@ class MainActivity : AppCompatActivity() {
                 if (idx >= 0) hosts[idx] = profile else hosts.add(profile)
                 vault.saveHosts(hosts)
                 vault.applyHostProfile(profile)
+                if (profile.password.isNotEmpty()) sessionAskpassSecret = profile.password
                 hostsButton.text = activeHostLabel()
                 renderConnectionState(service?.state?.value ?: ConnectionState.DISCONNECTED)
                 LogBus.ok("Saved & selected host: ${profile.name}")
@@ -1480,7 +1484,23 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
+    private fun enforceSudoAskpassFlag(command: String): String {
+        val trimmed = command.trimStart()
+        if (trimmed.startsWith("sudo ") && !Regex("""(^|\s)-[A-Za-z]*A""").containsMatchIn(command)) {
+            return command.replaceFirst(Regex("""\bsudo\b"""), "sudo -A")
+        }
+        return command
+    }
+
     private suspend fun execCommandWithAskpass(svc: SshDeckService, command: String): ExecResult {
+        val cachedSecret = sessionAskpassSecret?.takeIf { it.isNotEmpty() }
+        if (vault.askpassEnabled && cachedSecret != null && Regex("""\bsudo\b""").containsMatchIn(command)) {
+            val sudoCmd = enforceSudoAskpassFlag(command)
+            var cachedRes = svc.execWithAskpass(sudoCmd, cachedSecret)
+            if (!needsAskpass(cachedRes)) return cachedRes
+            sessionAskpassSecret = null
+        }
+
         var res = svc.exec(command)
         if (!vault.askpassEnabled || !needsAskpass(res)) return res
 
@@ -1491,13 +1511,14 @@ class MainActivity : AppCompatActivity() {
             sessionAskpassSecret = secret
         }
 
-        res = svc.execWithAskpass(command, secret)
+        val retryCmd = enforceSudoAskpassFlag(command)
+        res = svc.execWithAskpass(retryCmd, secret)
         if (needsAskpass(res)) {
             sessionAskpassSecret = null
             val retrySecret = promptAskpass("Previous secret was rejected. Retry for:\n$command")
             if (!retrySecret.isNullOrEmpty()) {
                 sessionAskpassSecret = retrySecret
-                res = svc.execWithAskpass(command, retrySecret)
+                res = svc.execWithAskpass(retryCmd, retrySecret)
             }
         }
         return res
