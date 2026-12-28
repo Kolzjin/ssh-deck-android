@@ -69,6 +69,8 @@ class MainActivity : AppCompatActivity() {
     private var activeTab = Tab.RUN
     private var mode = Mode.AI_CMD
     private var sessionAskpassSecret: String? = null
+    private var askpassExpiresAtMs: Long = 0L
+    private val askpassLeaseDurationMs: Long = 600_000L
 
     private lateinit var connDot: View
     private lateinit var hostsButton: Button
@@ -259,7 +261,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v1.0.17"
+            text = "v1.0.18"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1529,6 +1531,18 @@ class MainActivity : AppCompatActivity() {
         if (!vault.askpassEnabled || !hasSudo) {
             return svc.exec(safeCommand)
         }
+
+        val now = System.currentTimeMillis()
+        val cached = sessionAskpassSecret?.takeIf { it.isNotEmpty() && now < askpassExpiresAtMs }
+        if (cached != null) {
+            val cachedRes = svc.execWithAskpass(safeCommand, cached)
+            if (!(cachedRes.exitCode != 0 && needsAskpass(cachedRes))) {
+                return cachedRes
+            }
+            sessionAskpassSecret = null
+            askpassExpiresAtMs = 0L
+        }
+
         val promptLabel = "Sudo authentication required:\n$safeCommand"
         val secret = promptAskpass(promptLabel, timeoutSeconds = 600L)
         if (secret.isNullOrEmpty()) {
@@ -1538,12 +1552,15 @@ class MainActivity : AppCompatActivity() {
             )
         }
         sessionAskpassSecret = secret
+        askpassExpiresAtMs = System.currentTimeMillis() + askpassLeaseDurationMs
         var res = svc.execWithAskpass(safeCommand, secret)
         if (res.exitCode != 0 && needsAskpass(res)) {
             sessionAskpassSecret = null
+            askpassExpiresAtMs = 0L
             val retrySecret = promptAskpass("Password rejected. Retry (${safeCommand}):", timeoutSeconds = 600L)
             if (!retrySecret.isNullOrEmpty()) {
                 sessionAskpassSecret = retrySecret
+                askpassExpiresAtMs = System.currentTimeMillis() + askpassLeaseDurationMs
                 res = svc.execWithAskpass(safeCommand, retrySecret)
             }
         }
