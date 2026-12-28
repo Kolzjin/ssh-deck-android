@@ -259,7 +259,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { toggleConnect() }
         }
         val verBadge = TextView(this).apply {
-            text = "v1.0.16"
+            text = "v1.0.17"
             setTextColor(mutedColor)
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -1453,8 +1453,8 @@ class MainActivity : AppCompatActivity() {
 
 
     private fun needsAskpass(res: ExecResult): Boolean {
-        val low = (res.stderr + "
-" + res.stdout).lowercase()
+        val low = res.output.lowercase()
+
         return low.contains("sudo: a password is required") ||
             low.contains("sudo: no tty present") ||
             low.contains("sorry, try again") ||
@@ -1533,9 +1533,8 @@ class MainActivity : AppCompatActivity() {
         val secret = promptAskpass(promptLabel, timeoutSeconds = 600L)
         if (secret.isNullOrEmpty()) {
             return ExecResult(
-                stdout = "",
-                stderr = "sudo askpass cancelled or timed out",
-                exitCode = 1
+                exitCode = 1,
+                output = "sudo askpass cancelled or timed out"
             )
         }
         sessionAskpassSecret = secret
